@@ -19,3 +19,7 @@ icon, which stays in VectorCraft's own repository. Licence: `LICENSE.txt` (MIT O
 
 **Regenerating:** `packaging/icons.sh` (needs resvg; iconutil on macOS for the .icns). The
 committed renders were made from the same SVG with cairosvg and Pillow.
+
+**Nightly files** (`vectorcraft-nightly.png`, `vectorcraft-nightly-1024.png`, `vectorcraft-nightly.ico`,
+`vectorcraft-nightly.icns`) are plain copies of the stable icon for now, so the Nightly build has
+its icon paths; upstream's recoloured Nightly art is its own artwork and is not used here.
