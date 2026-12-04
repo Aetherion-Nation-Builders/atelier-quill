@@ -80,12 +80,30 @@ fn offered_codes(web: bool, gujarati_font: bool) -> Vec<&'static str> {
     EMBEDDED.iter().map(|(code, ..)| *code).filter(|code| *code != "ar" && (*code != "gu" || !web || gujarati_font)).collect()
 }
 
+/// [`EMBEDDED`] as this app reads it: every row names this product instead of the upstream one,
+/// and each catalog starts with the brand layer's own rows (`identity`, `docs/brand.md`). Built
+/// once and leaked, like the catalogs.
+fn branded() -> &'static Embedded {
+    static BRANDED: OnceLock<&'static Embedded> = OnceLock::new();
+    BRANDED.get_or_init(|| {
+        let entries: Vec<(&'static str, &'static str, &'static str)> = EMBEDDED
+            .iter()
+            .map(|(code, shared, app)| {
+                let app: &'static str = Box::leak(crate::identity::branded_catalog(code, app).into_boxed_str());
+                (*code, *shared, app)
+            })
+            .collect();
+        let branded: &'static Embedded = Box::leak(entries.into_boxed_slice());
+        branded
+    })
+}
+
 /// The one catalog set of the process, built on first use.
 fn shared_cell() -> &'static Arc<I18n> {
     static SHARED: OnceLock<Arc<I18n>> = OnceLock::new();
     SHARED.get_or_init(|| {
         let offered = offered_codes(cfg!(target_arch = "wasm32"), vectorcraft_text::CRAFT_FONTS.iter().any(|f| f.has_script("Gujr")));
-        let (i18n, problems) = I18n::new(EMBEDDED, &offered);
+        let (i18n, problems) = I18n::new(branded(), &offered);
         for problem in problems {
             log::warn!("vectorcraft: interface language catalog: {problem}");
         }
@@ -379,6 +397,9 @@ pub fn numbered_label(lang: Lang, s: &str) -> Cow<'_, str> {
 /// `[x, y] (two numbers)`, or when it fits a template that starts with `[` and an index of digits,
 /// such as an effect's refusal ``[0] `id`: {why}``.
 pub fn message(lang: Lang, s: &str) -> String {
+    // Messages come from every crate, most of which still name the upstream product; the brand
+    // layer renames them here, on the way to the catalog and on the way out (see `identity`).
+    let s = &*crate::identity::rewrite_cow(s);
     // The hook sees only values that are not between quotes; a quoted value stays as written.
     i18n().message_with(lang, s, &|m, key, value| match key {
         "kinds" => left_out_kinds(lang, s, m.captures),

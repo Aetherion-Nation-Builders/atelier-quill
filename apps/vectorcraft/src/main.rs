@@ -450,7 +450,7 @@ fn channel_name() -> &'static str {
 /// app has no message box of its own before eframe starts (its dialogs are egui windows), so the
 /// text goes to standard error, which a Launcher launch records.
 fn report_launch_profile_error(error: &str) {
-    eprintln!("VectorCraft launch profile: {error}");
+    eprintln!("Atelier Quill launch profile: {error}");
 }
 
 fn write_nightly_version() {
@@ -555,7 +555,7 @@ fn previous_nightly_session_was_unclean(nightly: bool) -> bool {
 
 /// The first log lines: the version and channel, then a nightly's profile root.
 fn log_startup(nightly: bool) {
-    log::info!("VectorCraft {} ({})", vectorcraft_ui_egui::os_window::version(), channel_name());
+    log::info!("Atelier Quill {} ({})", vectorcraft_ui_egui::os_window::version(), channel_name());
     if nightly {
         log::info!("nightly profile: {}", nightly_root().map(|root| root.display().to_string()).unwrap_or_default());
     }
@@ -636,7 +636,7 @@ fn main() -> std::process::ExitCode {
     if let Some(logger) = logger {
         match log_dir().filter(|_| prefs_enabled()) {
             Some(dir) => match logger.attach_dir(&dir) {
-                Ok(path) => log::info!("VectorCraft {}, log file {}", vectorcraft_ui_egui::os_window::version(), path.display()),
+                Ok(path) => log::info!("Atelier Quill {}, log file {}", vectorcraft_ui_egui::os_window::version(), path.display()),
                 // Standard error only by now (`attach_dir` gave up on the file); unlike `eprintln!`, never panics.
                 Err(e) => log::warn!("no log file: {e}"),
             },
@@ -950,27 +950,27 @@ fn main() -> std::process::ExitCode {
                     if gpu::software_start() {
                         // No graphics processor could show the window, so Mesa draws it on the CPU (#2654).
                         app.status(format!(
-                            "No graphics processor could show the window, so VectorCraft started again on {summary}, which draws on the CPU and is slower. Showing it on the graphics processor needs a driver with {}",
+                            "No graphics processor could show the window, so Atelier Quill started again on {summary}, which draws on the CPU and is slower. Showing it on the graphics processor needs a driver with {}",
                             gpu::NEEDS
                         ));
                     } else if !gpu::skipped().is_empty() {
                         // A processor chosen in Settings can be the one that can't show the window.
                         if chosen_gpu {
                             app.status(format!(
-                                "The graphics processor tried first couldn't show the window, so VectorCraft started again on {summary} (Settings › Performance › Graphics Processor › Automatic uses the one that drives your display)"
+                                "The graphics processor tried first couldn't show the window, so Atelier Quill started again on {summary} (Settings › Performance › Graphics Processor › Automatic uses the one that drives your display)"
                             ));
                         } else {
                             app.status(format!(
-                                "The graphics processor tried first couldn't show the window, so VectorCraft started again on {summary}"
+                                "The graphics processor tried first couldn't show the window, so Atelier Quill started again on {summary}"
                             ));
                         }
                     } else if let Some(crash) = &crash {
                         app.status(match crash {
                             gpu::Crash::Adapter { name, .. } => format!(
-                                "The last start of VectorCraft ended on {name} before its window appeared, so it started on {summary}. To try that graphics processor again, change Preferences › Performance › Graphics Processor or start with WGPU_BACKEND set"
+                                "The last start of Atelier Quill ended on {name} before its window appeared, so it started on {summary}. To try that graphics processor again, change Preferences › Performance › Graphics Processor or start with WGPU_BACKEND set"
                             ),
                             gpu::Crash::Listing => format!(
-                                "The last start of VectorCraft ended while it listed the graphics processors, so it started on {summary} with OpenGL alone. To try the other graphics backends again, change Preferences › Performance › Graphics Processor or start with WGPU_BACKEND set"
+                                "The last start of Atelier Quill ended while it listed the graphics processors, so it started on {summary} with OpenGL alone. To try the other graphics backends again, change Preferences › Performance › Graphics Processor or start with WGPU_BACKEND set"
                             ),
                         });
                     }
@@ -1022,7 +1022,7 @@ fn main() -> std::process::ExitCode {
                     // A graphics, plug-in or hang message may be up already: keep it, as above.
                     if app.ui.status.is_empty() {
                         app.status(
-                            "The previous VectorCraft Nightly session did not finish normally. Nothing has been sent anywhere; Help › About has this build's version for a bug report",
+                            "The previous Atelier Quill Nightly session did not finish normally. Nothing has been sent anywhere; Help › About has this build's version for a bug report",
                         );
                     }
                     nightly_session::mark_notice_shown();
@@ -1111,7 +1111,7 @@ fn main() -> std::process::ExitCode {
     match outcome {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            log::error!("VectorCraft stopped: {e}");
+            log::error!("Atelier Quill stopped: {e}");
             std::process::ExitCode::FAILURE
         }
     }

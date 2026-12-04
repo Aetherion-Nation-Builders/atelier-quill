@@ -1,24 +1,20 @@
-//! Community and project links: the Discord button (app bar) and the URLs About and Home list.
-//! Icons are Lucide's (ISC); Discord's own logo is a trademark, so the button uses a chat icon
-//! on Discord's colour with the word "Discord".
+//! Community and project links: the Nation button (app bar) and the URLs About and Home list.
+//! Icons are Lucide's (ISC). Atelier: the button and links point at the Nation and our own pages
+//! (`docs/brand.md`); the command ids keep their upstream names.
 
 use craft::behavior::IconId;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Props, Show};
 use craft::ui::primitives::IconSpec;
-use craft::ui::style::DataColor;
-use egui::{Color32, Ui};
+use egui::Ui;
 
 use crate::VectorcraftApp;
 
-/// Discord's brand colour (a colour, not a logo).
-const DISCORD: Color32 = Color32::from_rgb(0x58, 0x65, 0xF2);
-
-/// The Discord button: the app's filled push button with no edge, as production's app bar drew it, with Discord's colour
-/// on its icon alone. It opens the community link.
+/// The Nation button: the app's filled push button with no edge, as production's app bar drew it.
+/// It opens the community link.
 pub fn discord_button(app: &mut VectorcraftApp, ui: &mut Ui) {
-    let icon = IconSpec::svg(IconId::new("message-circle")).data_color(DataColor::new(DISCORD));
-    let shown = Button::new(tl!("Discord")).icon(icon).tooltip(tl!("Join the ArtCraft community on Discord (discord.gg/artcraft)")).show(ui);
+    let icon = IconSpec::svg(IconId::new("message-circle"));
+    let shown = Button::new(tl!("Nation")).icon(icon).tooltip(tl!("Join the Nation (aetherionnnation.com)")).show(ui);
     if shown.clicks > 0 {
         app.open_link("help.discord");
     }
@@ -29,11 +25,7 @@ pub fn discord_button(app: &mut VectorcraftApp, ui: &mut Ui) {
 pub fn link_urls(app: &mut VectorcraftApp) -> [(&'static str, String); 3] {
     let l = app.session.execute("help.links", &serde_json::json!({})).unwrap_or_default();
     let url = |k: &str| l[k].as_str().unwrap_or("").to_string();
-    [
-        (tl!("ArtCraft website"), url("website")),
-        (tl!("VectorCraft on getartcraft.com"), url("appPage")),
-        (tl!("Source code on GitHub"), url("github")),
-    ]
+    [(tl!("Atelier suite"), url("website")), (tl!("Atelier Quill website"), url("appPage")), (tl!("Source code on GitHub"), url("github"))]
 }
 
 #[cfg(test)]
@@ -66,15 +58,15 @@ mod tests {
         assert_eq!(
             opened,
             [
-                "https://discord.gg/artcraft",
-                "https://getartcraft.com",
-                "https://getartcraft.com/apps/vectorcraft",
-                "https://github.com/storytold/vectorcraft"
+                "https://www.aetherionnnation.com",
+                "https://www.aetherionnnation.com/atelier",
+                "https://www.aetherionnnation.com/atelier/quill",
+                "https://github.com/Aetherion-Nation-Builders/atelier-quill"
             ]
         );
         // The control channel / MCP path returns the URL without opening a browser.
         let v = app.run("help.discord", serde_json::json!({})).unwrap();
-        assert_eq!(v["url"], "https://discord.gg/artcraft");
+        assert_eq!(v["url"], "https://www.aetherionnnation.com");
         assert!(opened_in_frame(&mut app, &ctx).is_empty(), "nothing more is opened");
     }
 
@@ -83,7 +75,7 @@ mod tests {
         crate::i18n::set_current(crate::i18n::Lang::EN);
         let mut app = VectorcraftApp::new(vectorcraft_engine::Session::new(), Default::default());
         let links = link_urls(&mut app);
-        assert_eq!(links.each_ref().map(|(label, _)| *label), ["ArtCraft website", "VectorCraft on getartcraft.com", "Source code on GitHub"]);
+        assert_eq!(links.each_ref().map(|(label, _)| *label), ["Atelier suite", "Atelier Quill website", "Source code on GitHub"]);
         for (label, url) in &links {
             assert!(url.starts_with("https://"), "{label}: {url}");
         }

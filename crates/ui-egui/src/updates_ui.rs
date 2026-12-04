@@ -82,8 +82,8 @@ pub(crate) fn check(app: &mut VectorcraftApp) -> Result<Value, String> {
                 // One notice is enough: a second Check while it is open shows nothing new.
                 if !h.is_open::<HostedAlert>() {
                     h.open(HostedAlert::new(Alert::new(
-                        tl!("VectorCraft Updates").to_string(),
-                        tl!("VectorCraft Nightly's updates come from ArtCraft Launcher.").to_string(),
+                        tl!("Atelier Quill Updates").to_string(),
+                        tl!("Atelier Quill Nightly's updates come from Atelier Gate.").to_string(),
                     )));
                 }
             });
@@ -98,7 +98,7 @@ pub(crate) fn check(app: &mut VectorcraftApp) -> Result<Value, String> {
     #[cfg(target_arch = "wasm32")]
     dialogs.with(|h| {
         h.open(HostedAlert::new(Alert::new(
-            tl!("VectorCraft Updates").to_string(),
+            tl!("Atelier Quill Updates").to_string(),
             tl!("Update check is not supported in the web browser.").to_string(),
         )));
     });
@@ -257,8 +257,8 @@ mod tests {
         craft::update::Release {
             tag: "v99.0.0".into(),
             version: craft::update::parse_version("99.0.0"),
-            name: "VectorCraft 99.0.0".into(),
-            html_url: "https://github.com/storytold/vectorcraft/releases/tag/v99.0.0".into(),
+            name: "Atelier Quill 99.0.0".into(),
+            html_url: "https://github.com/Aetherion-Nation-Builders/atelier-quill/releases/tag/v99.0.0".into(),
             ..Default::default()
         }
     }
@@ -323,7 +323,7 @@ mod tests {
         assert_eq!(opened, 0, "a nightly opens no update dialog on its own");
         // Asked to check, it says who manages its updates instead of asking about a release.
         check(&mut app).unwrap();
-        assert!(app.dialogs().unwrap().with(|h| h.is_open::<HostedAlert>()), "the check names ArtCraft Launcher");
+        assert!(app.dialogs().unwrap().with(|h| h.is_open::<HostedAlert>()), "the check names Atelier Gate");
     }
 
     #[test]

@@ -67,6 +67,36 @@ pub fn strings(code: &str) -> Vec<(&'static str, &'static str)> {
     if own.is_empty() { of("en") } else { own }
 }
 
+/// One embedded catalog (craft-i18n's format: context, source, translation, tab separated) as this
+/// app reads it: the brand strings for `code` first, so they win over any upstream row with the
+/// same key, then the upstream rows with [`rewrite`] applied, leaving out the rows [`retired`]
+/// names (the upstream community links, replaced by ours).
+pub fn branded_catalog(code: &str, upstream: &str) -> String {
+    let upstream = upstream.strip_prefix('\u{feff}').unwrap_or(upstream);
+    let escape = |s: &str| s.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t");
+    let mut out = String::with_capacity(upstream.len() + 1024);
+    let ours: Vec<String> = strings(code).iter().map(|(src, _)| escape(src)).collect();
+    for (src, tr) in strings(code) {
+        out.push('\t');
+        out.push_str(&escape(src));
+        out.push('\t');
+        out.push_str(&escape(tr));
+        out.push('\n');
+    }
+    for line in upstream.lines() {
+        let line = rewrite(line);
+        let mut cols = line.split('\t');
+        let (ctx, src) = (cols.next().unwrap_or_default(), cols.next());
+        // An upstream community link, or a row for a key that is ours: left out, ours stands.
+        if !line.starts_with('#') && src.is_some_and(|src| retired(src) || (ctx.is_empty() && ours.iter().any(|o| o == src))) {
+            continue;
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

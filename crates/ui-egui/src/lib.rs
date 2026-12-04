@@ -11,6 +11,10 @@
 pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
     icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.vectorcraft.png")),
     accent: Some([0xe8, 0x57, 0x3f]),
+    // Atelier: our name and our releases (upstream's entry points at storytold/vectorcraft).
+    name: crate::identity::PRODUCT,
+    repo: "Aetherion-Nation-Builders/atelier-quill",
+    developer: crate::identity::VENDOR,
     ..craft::update::suite::VECTORCRAFT
 };
 
@@ -50,6 +54,7 @@ pub mod hang_beacon;
 pub mod i18n;
 pub mod icon_data;
 pub mod icons;
+pub mod identity;
 pub mod io;
 pub mod keymap;
 pub mod layout_migration;

@@ -9,7 +9,7 @@ use craft_nightly::AppProfileSpec;
 
 use crate::prefs_dir::profile::{PORTABLE_DATA_DIR, PORTABLE_MARKERS};
 
-const STABLE_DIR_NAMES: [&str; 2] = ["VectorCraft", "vectorcraft"];
+const STABLE_DIR_NAMES: [&str; 2] = ["Atelier Quill", "vectorcraft"];
 
 const FORBIDDEN_ENV_VARS: [&str; 2] = ["VECTORCRAFT_CONFIG_DIR", "VECTORCRAFT_NO_PREFS"];
 
@@ -129,7 +129,7 @@ mod tests {
     fn spec_preserves_vectorcraft_invariants() {
         let spec = app_profile_spec();
         assert_eq!(spec.app_id, "vectorcraft");
-        assert_eq!(spec.display_name, "VectorCraft");
+        assert_eq!(spec.display_name, "Atelier Quill");
         assert_eq!(spec.stable_dir_names, &STABLE_DIR_NAMES);
         assert_eq!(spec.stable_package_id, "ai.storyteller.vectorcraft");
         assert_eq!(spec.nightly_package_id, "ai.storyteller.vectorcraft.nightly");

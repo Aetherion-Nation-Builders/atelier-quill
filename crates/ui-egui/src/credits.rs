@@ -70,7 +70,7 @@ pub fn about_info(app: &mut VectorcraftApp) -> AboutInfo {
     let discord = discord_url(app);
     let links = crate::community::link_urls(app).map(|(label, url)| AboutLink::new(tl!(label), url));
     let mut built_with =
-        tl!("Part of ArtCraft. MIT OR Apache-2.0. Fonts: Source Sans 3, Inter, JetBrains Mono (OFL). Icons: Lucide (ISC) + VectorCraft.").to_string();
+        tl!("Part of Atelier, built on VectorCraft. MIT OR Apache-2.0. Fonts: Source Sans 3, Inter, JetBrains Mono (OFL). Icons: Lucide (ISC) + VectorCraft.").to_string();
     // The GPU the window renders with, for bug reports (Preferences › Performance picks it).
     if let Some(adapter) = &app.graphics_adapter {
         built_with.push('\n');
@@ -81,7 +81,7 @@ pub fn about_info(app: &mut VectorcraftApp) -> AboutInfo {
         .built_with(built_with)
         .icon(crate::brand::image());
     if !discord.is_empty() {
-        info = info.community(AboutLink::new(tl!("Join our Discord"), discord));
+        info = info.community(AboutLink::new(tl!("Join the Nation"), discord));
     }
     info
 }
