@@ -57,7 +57,7 @@ pages describe it.
   and ranges, showing the 3D effect of the first selected object (its own effects first, then those of its fills
   and strokes). A changed setting goes to the 3D effect of each selected object whose effect takes that setting;
   other effects and objects without a 3D effect do not change. A setting the selected 3D effects hold with
-  different values shows its default with its reset dot filled; a checkbox shows a dash instead, and a mixed
+  different values has its reset dot filled; a number is shown blank, a checkbox shows a dash, and a mixed
   Shading leaves the light settings available. Its reset dot, a choice from its menu or a click on its checkbox
   (which turns a mixed one on) sets it on all of them; a typed or dragged number sets it when it differs from the
   default shown. Other changes leave it as each effect has it.
@@ -91,9 +91,42 @@ pages describe it.
   can be exported. Adding the assets is one undo step; when every one of the objects is an asset already, nothing is
   recorded and their assets are selected again.
 - The Lighting tab also holds the Shadows switch and its settings ([Shadows](#shadows)). The Materials tab holds
-  the Graphics ([Graphics](#graphics)); base materials and ray-traced rendering are not built (see below). The
+  the base material's Properties, Roughness and Metallic ([Material properties](#material-properties)), and the
+  Graphics ([Graphics](#graphics)); Adobe Substance materials, adding and deleting materials, and ray-traced
+  rendering are not built (see below). The
   rotation and light rings on the artboard are part of the options dialog only. The panel's Lighting tab has the
   lighting widget instead ([Lighting widget](#lighting-widget)).
+
+## 3D meshes
+
+The meshes that Export 3D Object writes come from the `three-d` crate's `Mesh`, built from the same faces the effect
+draws. The vector facets on the canvas and in SVG and PDF do not change with what follows. Besides positions,
+normals and triangles, a mesh carries:
+
+- **Normals.** A corner takes its face's normal. Where two bands of one bevel meet, the shared corners take the mean of
+  the two bands' normals, unless the bevel turns there by 60° or more (a Step profile's turns) or one of the bands lies
+  flat toward the front or back; caps, walls and the edges between a bevel and a cap or wall stay hard. On Inflate's
+  puffed front and back each corner takes the surface's own normal. The bevel settings shape its profile into a
+  rounded curve or an ornamental one ([the help page](https://helpx.adobe.com/illustrator/desktop/special-effects-styles/create-3d-graphics/3d-materials-panel-options.html));
+  the smoothing rule and the 60° crease are VectorCraft's own.
+- **Texture coordinates** for every corner, each from 0 to 1, u to the right and v down, as glTF 2.0 places
+  `TEXCOORD_0` (<https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html>). Caps, Rotate's plane and Inflate's
+  front and back take each corner's art point, before any twist or taper, in the bounds of the whole object, which all
+  of its parts share; the back is not mirrored. Extrude & Bevel's bevels and walls and Inflate's walls take u along each contour of the outline from its
+  first point, as the distance over the contour's length, so the seam at the first point has corners at both 0 and 1,
+  and v across the side from the front cap's edge to the back cap's. Revolve's side takes u around the sweep from its
+  start and v along each contour of the profile; its end caps span the disk they close, and its cut sides take each
+  corner's profile point in the profile's bounds. An axis with no extent takes 0.5. These layouts are VectorCraft's
+  own.
+- **A part for each triangle**: `Front` (a front cap, Rotate's plane, Inflate's front), `Back`, `Side` (walls and
+  Revolve's swept side), `FrontBevel`, `BackBevel`, `Cap` (Revolve's end caps) and `Cut` (the flat sides of a Revolve
+  of less than 360°).
+
+The exported files write the normals and the texture coordinates of every corner: OBJ's `vt` (up from the bottom),
+glTF's `TEXCOORD_0` and USD's `primvars:st` (up from the bottom). A face with mapped graphics writes the coordinates
+of its texture instead, laid out as the graphics are ([Graphics](#graphics)). The files do not write the parts. A
+mesh whose lists do not match, or that holds a value that is not a number, stops the export with an error before any
+file is written.
 
 ## Extrude & Bevel
 
@@ -115,8 +148,9 @@ object is where the art was.
 
 Holes stay holes, with walls of their own. Bevels move each corner along its bisector. A corner the bevel opens (a
 sharp point with the bevel outside, a narrow notch with it inside) whose miter would reach past four times the width is
-cut square across instead; at the other corners the miter is limited to four times the width. A bevel wider than a
-narrow part of the shape folds over itself. Each facet has a seam ([Seams](#seams)).
+cut square across instead; at the other corners the miter is limited to four times the width. An inside bevel on
+a single straight triangle or parallelogram with ordinary miters stops before its edges meet, keeping the requested
+bevel height. Other outlines can still fold where a bevel is wider than a narrow part of the shape. Each facet has a seam ([Seams](#seams)).
 
 ### Custom bevels
 
@@ -221,18 +255,27 @@ The rest is our reading:
   uncovered, such as the gaps between dashes. Each face of such a stroke that passes through a face of the fill's
   solid, or through a face of another of the shape's strokes, where the two overlap in the drawing is cut where
   their depths meet, and the faces of the shape's fill and strokes that overlap are drawn in the order of their
-  depths where they overlap, with caps on or off. A fill wall in a gap stays in its own depth order. Inflate's
-  curved surfaces follow this only as closely as their flat facets do. A solid painted with a gradient that has
-  transparent stops under a light that is not white is drawn with an opacity mask: its faces keep their places in
-  this order, in runs that each carry the mask, and a graphic drawn after one of its faces carries the mask too
-  ([Graphics](#graphics)). Such a gradient, and a gradient with transparent stops under the classic effects'
-  shading, is placed once on the whole solid when it has no placement of its own, so its colors and its
-  transparency line up across the faces. A member of a 3D group with its own opacity
-  mask or blending mode draws its fill's and strokes' faces in this order inside that mask or blending mode when
-  they are opaque with Normal blending. Otherwise each solid is drawn on its own with its opacity and blending, the
-  lower item's first. With a light that is not white, a puffed, shaded Inflate surface in a solid color takes its
-  place in this order too, each of its faces drawn with its own light ramps; a lone solid of that kind is still
-  drawn as one composite, and so is each such solid when they hold more than 30,720 faces together.
+  depths where they overlap, with caps on or off. A fill wall in a gap stays in its own depth order. Where such
+  faces lie in front of one another in a ring, so that no order draws them all correctly, a ring that waits for no
+  face outside it gives up its own face that comes first in the order of their depths, and the faces left are
+  looked at afresh, as they may be a smaller ring or none. A face that is only in front of a face of a ring is
+  still drawn after that face. Comparing the faces and looking for rings share one limit of 4,000,000 steps
+  (VectorCraft's own). Rings of a few faces take a few steps a face. A ring that is still a ring after it gives up
+  a face is walked again, so a large ring can cost about the square of its faces (some 4,000 faces tangled at
+  random reach the limit). The lists a ring is looked for in are made only when the steps left are at least a
+  quarter of the pairs, so a solid whose comparing uses nearly all of the limit breaks its rings as before; and a
+  face that waits only for a face drawn last goes in its turn with no search. Past the limit, a face that can go
+  next still goes (before the next cap, when a cap is left), and the first face left by depth goes next only when no such face can. Inflate's curved surfaces follow this only as closely as their flat facets do. A
+  solid painted with a gradient that has transparent stops under a light that is not white is drawn with an opacity
+  mask: its faces keep their places in this order, in runs that each carry the mask, and a graphic drawn after one
+  of its faces carries the mask too ([Graphics](#graphics)). Such a gradient, and a gradient with transparent stops
+  under the classic effects' shading, is placed once on the whole solid when it has no placement of its own, so its
+  colors and its transparency line up across the faces. A member of a 3D group with its own opacity mask or
+  blending mode draws its fill's and strokes' faces in this order inside that mask or blending mode when they are
+  opaque with Normal blending. Otherwise each solid is drawn on its own with its opacity and blending, the lower
+  item's first. With a light that is not white, a puffed, shaded Inflate surface in a solid color takes its place
+  in this order too, each of its faces drawn with its own light ramps; a lone solid of that kind is still drawn as
+  one composite, and so is each such solid when they hold more than 30,720 faces together.
 - The solids turn, twist and taper about the center of the bounds of all their shapes, Inflate's grid covers
   those bounds, and with Perspective one eye sees every solid. A stroke too narrow to hold a point of Inflate's
   grid stays flat.
@@ -341,6 +384,8 @@ presets, drawn at the current X, Y and Z rotation inside a ring
 The drag changes the effect's `rotationX`, `rotationY` and `rotationZ` and previews live; X, Y and Z and the
 presets follow it (**Custom** off a preset). OK keeps the change as one undo step. The angles stay between -180°
 and 180°: of the two sets of angles that give the same turn, the cube writes the one nearest the current values.
+Untouched axes retain their original precision; only a changed axis is rounded to the fields' precision. Page Up
+and Page Down change Z while preserving fractional X and Y values.
 In the 3D and Materials panel, a drag is one undo step when the pointer is released, and the cube is off while the
 selected effects hold different rotations. The cube's 0.5° per point of drag, Escape during a drag and its keyboard
 steps are VectorCraft's own.
@@ -484,6 +529,46 @@ Our reading:
   limits) casts no shadow.
 - Canvas, SVG and PDF exports draw the shadow, the art's bounds take it in (with its blur), and Expand Appearance
   keeps it below the faces: a hard shadow as a path, a blurred one as an image. Extrude & Bevel (Classic), Revolve (Classic) and Rotate (Classic) have no shadow.
+
+## Material properties
+
+The public [3D and Materials panel options](https://helpx.adobe.com/illustrator/desktop/special-effects-styles/create-3d-graphics/3d-materials-panel-options.html)
+page lists Properties on the Materials tab, which set how rough and how metallic a surface is, each from 0 to 1.
+In VectorCraft the Materials tab of the 3D and Materials panel shows them under **Properties** as two sliders,
+**Roughness** and **Metallic**, for Extrude & Bevel, Revolve, Inflate and the Plane type (Rotate). Each change is
+one undo step and applies to every selected 3D object. A Roughness or Metallic the selected objects hold with
+different values is shown blank with its reset dot filled, as the panel's other mixed numbers are. A typed or
+dragged value or a reset sets it on all of them, and each object keeps its own value of the other property.
+The 3D (Classic) effects have no material.
+
+These rules are VectorCraft's own:
+
+- The defaults are Roughness 1 and Metallic 0. With them the surface is drawn exactly as before Roughness and
+  Metallic existed.
+- Any other material is shaded with the metallic-roughness BRDF of
+  [glTF 2.0](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html) (Appendix B) for each
+  light, and with the split-sum approximation of the same BRDF for a gray studio environment, scaled by Ambient
+  Light. A lower Roughness makes a smaller, brighter highlight. A higher Metallic tints the reflected light with
+  the paint and takes away the diffuse light, so a metal of Metallic 1 shows only reflected light.
+- The light the surface reflects is screened over each face as a vector gradient ramp (one gray ramp, or one ramp
+  per color channel under colored lights). The paint itself is shaded in RGB, as under colored lights. On a
+  bevel whose bands turn by less than 60 degrees, the highlight takes the normals the bands share at their edges,
+  so neighboring bands meet without a step. Each smoothed band draws as two triangles, taking the light at all
+  four corners even with perspective or twist. A bevel too complex to split within the face limit keeps one facet
+  per band.
+- Graphics wrapped around a side, or on Inflate's front and back, lie under the highlight of the face they are
+  drawn on. Graphics on Extrude & Bevel's caps and on the Plane type take the cap's mean reflected light in their
+  own colors, keeping their opacity.
+- A gradient with transparent stops keeps its transparency: the surface is drawn opaque under one opacity mask of
+  the gradient's coverage, and the highlight lies under the same mask. A surface painted with a pattern, and the
+  graphics on its caps, take no highlight.
+- Next to the default, the step is measured on a revolved rectangle under the default light: at Roughness 0.99 a
+  face's brightness changes by at most 0.0226 and the screened highlight is at most 0.0119; at Metallic 0.01 they are
+  0.0284 and 0.0118.
+- Export 3D Object writes the material's roughness and metallic factors into glTF (`roughnessFactor`,
+  `metallicFactor`) and USD (`inputs:roughness`, and `inputs:metallic` when it is not 0). OBJ has no such factors.
+- Without Shading (`shade` false) the material has no effect. In Wireframe mode the material does not change the
+  drawn edges, and Export 3D Object still writes its factors.
 
 ## Graphics
 
@@ -640,6 +725,11 @@ is VectorCraft's own.
 
 ## Parameters (`effect.apply`, `effect.setParams`)
 
+Approving an existing effect without changing its values preserves its stored parameters, document revision and
+Undo history, with Preview on or off. Supplying only the same validated parameters through `effect.setParams`
+also changes nothing and returns an empty `ids` array. Omitted defaults and equivalent numeric JSON count as the same
+values. Changed options save in one step, and invalid parameters are still refused.
+
 `threeD.extrude`: `depth`, `twist`, `taper` (%), `cap`, `bevel` (`none`, `classic`, `rounded`, `cove`, `step`,
 `ogee`, or `custom` with `bevelName` and `bevelProfile`; `{custom: name}` takes a bevel of the bevels file), `bevelWidth`, `bevelHeight`, `bevelRepeat`, `bevelSpace` (%), `bevelInside`, `bevelBothSides`.
 `threeD.inflate`: `depth`, `volume` (%), `bothSides`. All three take the view and lighting parameters Revolve
@@ -653,6 +743,10 @@ default 0). Other keys, values out of range and graphics on the other 3D effects
 All four take `render` ([3D and Materials panel](#3d-and-materials-panel)): an object whose `mode` is `shaded` (the
 default) or `wireframe`. A `render` that is not an object, a key other than `mode`, another mode, and `render` on
 the 3D (Classic) effects are rejected before editing.
+All four take `material` ([Material properties](#material-properties)): an object with `roughness` (0..1, default
+1) and `metallic` (0..1, default 0); a key left out takes its default. A `material` that is not an object, another
+key, a value that is not a number from 0 to 1, and `material` on the 3D (Classic) effects are rejected before
+editing.
 
 ## What differs from the public documentation
 
@@ -661,11 +755,12 @@ and [Create 3D objects](https://helpx.adobe.com/illustrator/desktop/special-effe
 pages, and the archived Extrude & Bevel option list (depth 0–2,000, cap on/off, bevel height, bevel extent in or
 out, perspective). No Adobe software, assets, presets or bevel shapes were used.
 
-- **Materials** (base and Adobe Substance), graphics on Inflate, shadows of lights after the first, and
+- **Adobe Substance materials**, adding and deleting materials, shadows of lights after the first, and
   **ray-traced rendering** are not built: shading uses directional lights, in the paint of the fill or stroke the
-  solid is built for ([Fills and strokes](#fills-and-strokes)), and only the first light casts a shadow
-  ([Shadows](#shadows)). Graphics map onto planar faces, Extrude & Bevel's side as one surface unrolled flat, and
-  Revolve's side only ([Graphics](#graphics)).
+  solid is built for ([Fills and strokes](#fills-and-strokes)), with the base material's Roughness and Metallic
+  ([Material properties](#material-properties)), and only the first light casts a shadow ([Shadows](#shadows)).
+  Graphics map onto planar faces, Extrude & Bevel's side as one surface unrolled flat, and Revolve's side and
+  Inflate's puffed front and back only ([Graphics](#graphics)).
 - The bevel shapes and their names are our own. Custom bevels come from VectorCraft's own bevels file
   ([Custom bevels](#custom-bevels)) and are cut into straight lines.
 - Visibility is a painter's algorithm: faces of a closed solid turned away are left out, and the rest are drawn
@@ -718,7 +813,7 @@ out, perspective). No Adobe software, assets, presets or bevel shapes were used.
   draws the shading over it as overprinting black, without the highlight. The shading is on the black plate in
   Separations Preview and PDF output. Their Rotation tab has the track cube
   ([Track cube](#track-cube)). Extrude & Bevel (Classic) and Revolve (Classic) take Map Art
-  ([Map Art](#map-art)). Turntable and 3D export are separate, unbuilt items.
+  ([Map Art](#map-art)). Turntable is a separate, unbuilt item.
 
 Release measurements and a repeatable CLI scene are in [3D lighting performance](3d-lighting-performance.md).
 
@@ -726,6 +821,8 @@ Release measurements and a repeatable CLI scene are in [3D lighting performance]
 
 | Date | Change |
 |---|---|
+| 2026-11-27 | Unchanged 3D effect options preserve the exact effect, document revision and Undo; the same rule applies to validated `effect.setParams` calls. |
+| 2026-11-27 | Classic track cube screen-plane keyboard turns preserve untouched fractional X/Y angles through preview, OK, Cancel and Undo. |
 | 2026-11-13 | Extrude & Bevel cuts its walls into slices only for a twist. A taper alone keeps each wall flat, so it is one face, without the light ticks at the joints between slices or the light line down a wall (#7019). Inflate still slices its sides for a taper. |
 | 2026-11-12 | The seams of Extrude & Bevel, Inflate and Rotate under a white light, and of the faces of Extrude & Bevel (Classic), Revolve (Classic) and Rotate (Classic), went from miter to round joins (the seams of Revolve and of colored lights, and 3D (Classic) Wireframe edges, were already round): no thorns on edge-on facets, and facets with no neighbor now have rounded convex corners ([Seams](#seams)). |
 | 2026-11-08 | Contours that cross, touch or overlap are merged by vectorcraft-pathops before Extrude & Bevel, Inflate and Rotate build a solid, sharing its limits; others are built as drawn. |
