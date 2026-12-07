@@ -1,0 +1,122 @@
+# Atelier: throwaway check of an upstream sync branch (verify/** is never merged).
+# Runs the repository's gate and writes failures as job annotations, which can be read through
+# the REST API (job logs can't be fetched by the sync agent). The tests run as the gate's five
+# shards (`cargo xtask ci shard`, xtask/src/shards.rs), one runner each: a single runner building
+# and running every test ran out of time or memory on the earlier syncs.
+name: zz-verify-sync
+on:
+  push:
+    branches: ["verify/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: zz-verify-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_PROFILE_TEST_STRIP: symbols
+  CARGO_PROFILE_DEV_STRIP: "true"
+jobs:
+  gate:
+    name: ${{ matrix.leg }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [lint, shard-1, shard-2, shard-3, shard-4, shard-5]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift || true
+          df -h /
+      - name: Swap
+        run: |
+          sudo swapoff -a || true
+          sudo fallocate -l 8G /swapfile2 && sudo chmod 600 /swapfile2 && sudo mkswap /swapfile2 && sudo swapon /swapfile2
+          free -h
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers \
+            libgl1-mesa-dev libgtk-3-dev libasound2-dev libudev-dev libdbus-1-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.leg }}
+      - name: Write the failure reporter
+        run: |
+          cat > "$RUNNER_TEMP/report.sh" <<'SH'
+          #!/usr/bin/env bash
+          # report.sh <step> <log>: failing tests, panics and errors as annotations.
+          set +e
+          step="$1"; log="$2"
+          sed 's/\x1b\[[0-9;]*[A-Za-z]//g' "$log" > "$log.plain"
+          grep -E "^test .* FAILED$" "$log.plain" | sed 's/^test //; s/ \.\.\. FAILED$//' | sort -u | head -40 | while read -r name; do
+            echo "::error title=$step failing test::${name}"
+          done
+          grep -E "^\s+(FAIL|TIMEOUT|SIGSEGV|SIGABRT|SIGKILL) \[" "$log.plain" | sed 's/^\s*//' | sort -u | head -40 | while read -r line; do
+            echo "::error title=$step failing test::${line:0:400}"
+          done
+          grep -E "^error: test failed, to rerun pass|^error: [0-9]+ targets? failed" "$log.plain" | sort -u | head -20 | while read -r line; do
+            echo "::error title=$step failing target::${line:0:300}"
+          done
+          grep -E "panicked at|^error(\[E[0-9]+\])?:|^warning: unused|No space left|SIGKILL|signal: " "$log.plain" | grep -v "^error: test failed" | sort -u | head -25 | while read -r line; do
+            echo "::error title=$step output::${line:0:900}"
+          done
+          grep -A12 -E "^---- .* stdout ----|^\s+(STDOUT|STDERR|--- STDERR|--- STDOUT):" "$log.plain" | head -200 | tr '\n' ' ' | fold -w 900 | head -10 | while read -r chunk; do
+            echo "::error title=$step test output::${chunk}"
+          done
+          echo "::error title=$step log tail::$(tail -c 1800 "$log.plain" | tr '\n' ' ' | cut -c1-1700)"
+          SH
+          chmod +x "$RUNNER_TEMP/report.sh"
+      - name: Shard tests
+        if: ${{ startsWith(matrix.leg, 'shard-') }}
+        env:
+          GATE_SHARDS: "5"
+          LEG: ${{ matrix.leg }}
+        run: |
+          set -o pipefail
+          export GATE_SHARD="${LEG#shard-}"
+          cargo xtask ci shard 2>&1 | tee shard.log || { "$RUNNER_TEMP/report.sh" "$LEG" shard.log; exit 1; }
+      - name: fmt
+        if: ${{ matrix.leg == 'lint' }}
+        run: |
+          set -o pipefail
+          cargo fmt --all -- --check 2>&1 | tee fmt.log || { "$RUNNER_TEMP/report.sh" fmt fmt.log; exit 1; }
+      - name: clippy
+        if: ${{ matrix.leg == 'lint' && !cancelled() }}
+        run: |
+          set -o pipefail
+          cargo clippy --workspace --all-targets --keep-going -- -D warnings 2>&1 | tee clippy.log || { "$RUNNER_TEMP/report.sh" clippy clippy.log; exit 1; }
+      - name: rest of cargo xtask ci
+        if: ${{ matrix.leg == 'lint' && !cancelled() }}
+        run: |
+          failed=0
+          set -o pipefail
+          for step in pdf-deps assets brands grant-sites cursors test-lint layers wasm; do
+            echo "::group::xtask $step"
+            if ! cargo xtask $step 2>&1 | tee "xtask-$step.log"; then
+              "$RUNNER_TEMP/report.sh" "xtask $step" "xtask-$step.log"; failed=1
+            fi
+            echo "::endgroup::"
+          done
+          cargo xtask ui-commands --check 2>&1 | tee xtask-ui-commands.log || { "$RUNNER_TEMP/report.sh" "xtask ui-commands" xtask-ui-commands.log; failed=1; }
+          cargo clippy -p vectorcraft-ui-egui --no-default-features --all-targets -- -D warnings > nbf.log 2>&1 || { "$RUNNER_TEMP/report.sh" no-bundled-fonts-clippy nbf.log; failed=1; }
+          cargo test -p vectorcraft-text --no-default-features --test without_bundled_fonts > nbf2.log 2>&1 || { "$RUNNER_TEMP/report.sh" no-bundled-fonts-text nbf2.log; failed=1; }
+          cargo test -p vectorcraft-ui-egui --no-default-features --test install_fonts > nbf3.log 2>&1 || { "$RUNNER_TEMP/report.sh" no-bundled-fonts-install nbf3.log; failed=1; }
+          exit $failed
