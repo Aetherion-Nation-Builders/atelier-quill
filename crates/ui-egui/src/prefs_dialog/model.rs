@@ -46,7 +46,7 @@ fn agents_page(live: &mut Live<'_>, ui: &mut egui::Ui) -> bool {
     let Some((status, mcp_flag)) = crate::agents::page_state(live.app) else { return false };
     if !mcp_flag {
         Text::new(tl!(
-            "Agents use VectorCraft without a window. The ArtCraft Launcher's Settings › AI agents switch lets them into the open window once the suite's AI-MCP flag is on."
+            "Agents use Atelier Quill without a window. Atelier Gate's Settings › AI agents switch lets them into the open window once the suite's AI-MCP flag is on."
         ))
         .shade(Shade::Muted)
         .show(ui);
@@ -392,7 +392,7 @@ impl PreferencesModel for Live<'_> {
         #[cfg(not(target_arch = "wasm32"))]
         if self.app.agents.is_some() {
             use crate::agents::PAGE_TITLE;
-            let keywords = "agents AI MCP ArtCraft Launcher control port folders";
+            let keywords = "agents AI MCP Atelier Gate control port folders";
             pages.push(PageSpec::custom(PAGE_TITLE, tl!(PAGE_TITLE)).keywords(keywords).resettable(false));
         }
         pages

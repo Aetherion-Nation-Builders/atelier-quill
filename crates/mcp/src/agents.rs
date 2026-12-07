@@ -41,7 +41,7 @@ pub const APP_EXE: &str = "vectorcraft";
 /// The method the `agent_folders` tool calls: the folders this session's file commands may use.
 pub const FOLDERS_METHOD: &str = "agent.folders";
 /// What a tool that needs the window says in a session without one.
-pub const NEEDS_WINDOW: &str = "needs the open VectorCraft window: open VectorCraft with AI agents on (ArtCraft Launcher › Settings › AI agents) and run `vectorcraft-cli mcp` without --headless";
+pub const NEEDS_WINDOW: &str = "needs the open Atelier Quill window: open Atelier Quill with AI agents on (Atelier Gate › Settings › AI agents) and run `vectorcraft-cli mcp` without --headless";
 
 /// Whether the person lets agents use VectorCraft now: with the suite's `AI-MCP` flag, the
 /// launcher's switch. VectorCraft had no agent consent of its own before the switch, so without
@@ -123,11 +123,11 @@ impl Window {
             return Err(format!("{} answered the challenge without a proof; the agent token was not used", self.addr));
         };
         if !security::proof_matches(&self.token, ProofRole::Server, &client_nonce, &server_nonce, &server_proof) {
-            return Err(format!("{} could not prove it holds VectorCraft's agent token; nothing was sent to it", self.addr));
+            return Err(format!("{} could not prove it holds Atelier Quill's agent token; nothing was sent to it", self.addr));
         }
         let proof = security::handshake_proof(&self.token, ProofRole::Client, &client_nonce, &server_nonce).map_err(|e| e.to_string())?;
         round_trip(&mut conn, 0, security::AUTH_METHOD, json!({"proof": proof}), false)?
-            .map_err(|e| format!("VectorCraft refused the agent token: {e}"))?;
+            .map_err(|e| format!("Atelier Quill refused the agent token: {e}"))?;
         self.conn = Some(conn);
         Ok(())
     }
@@ -191,7 +191,7 @@ fn read_line(reader: &mut BufReader<TcpStream>, deadline: Instant, cancellable: 
 impl Backend for Window {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
         if self.conn.is_none() {
-            self.connect().map_err(|e| format!("the VectorCraft window is not reachable: {e}; `{method}`: nothing was sent"))?;
+            self.connect().map_err(|e| format!("the Atelier Quill window is not reachable: {e}; `{method}`: nothing was sent"))?;
         }
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
@@ -204,10 +204,12 @@ impl Backend for Window {
                 self.conn = None;
                 if e == "cancelled" {
                     return Err(format!(
-                        "the VectorCraft window: `{method}` cancelled; the app may still finish what it was asked, which can't be stopped from here"
+                        "the Atelier Quill window: `{method}` cancelled; the app may still finish what it was asked, which can't be stopped from here"
                     ));
                 }
-                Err(format!("lost the connection to the VectorCraft window ({e}); `{method}` may or may not have run: inspect state before retrying"))
+                Err(format!(
+                    "lost the connection to the Atelier Quill window ({e}); `{method}` may or may not have run: inspect state before retrying"
+                ))
             }
         }
     }
@@ -217,7 +219,7 @@ impl Backend for Window {
     }
 
     fn describe(&self) -> String {
-        format!("the open VectorCraft window ({})", self.addr)
+        format!("the open Atelier Quill window ({})", self.addr)
     }
 }
 
@@ -351,7 +353,6 @@ impl Backend for LiveBackend {
     }
 
     fn describe(&self) -> String {
-        "the open VectorCraft window while AI agents may use it (ArtCraft Launcher › Settings › AI agents), otherwise a session without a window"
-            .into()
+        "the open Atelier Quill window while AI agents may use it (Atelier Gate › Settings › AI agents), otherwise a session without a window".into()
     }
 }

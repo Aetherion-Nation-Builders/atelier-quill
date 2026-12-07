@@ -1068,7 +1068,7 @@ fn main() -> std::process::ExitCode {
                     log::info!("rendering with {summary}");
                     created.created(&cc.egui_ctx);
                     app.status(format!(
-                        "Metal found no graphics processor that could show the window, so VectorCraft started again with {summary}. Showing it through Metal needs a graphics processor that supports Metal"
+                        "Metal found no graphics processor that could show the window, so Atelier Quill started again with {summary}. Showing it through Metal needs a graphics processor that supports Metal"
                     ));
                     app.graphics_adapter = Some(summary);
                 }
@@ -1167,7 +1167,7 @@ fn main() -> std::process::ExitCode {
                 // status messages do not replace it.
                 #[cfg(all(target_os = "macos", feature = "wgpu"))]
                 if let Some(e) = &handoff_error {
-                    app.status(format!("VectorCraft started again, and the files it was asked to open could not be read ({e}). Open them again"));
+                    app.status(format!("Atelier Quill started again, and the files it was asked to open could not be read ({e}). Open them again"));
                 }
                 // With General › Run Startup Scripts on and Safe Mode off, the startup scripts run
                 // now, as the person's own; in Safe Mode they wait for the choice that ends it.

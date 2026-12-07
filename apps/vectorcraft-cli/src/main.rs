@@ -86,12 +86,12 @@ USAGE:
       does not take --connect.
 
   vectorcraft-cli mcp [--headless] [--when-closed launch|headless|error] [--automation-read-root DIR]... [--automation-write-root DIR]... [--allow-plugin-grants]
-      Run the MCP server on stdio. Every tool call goes to the open VectorCraft window while AI
-      agents may use it (ArtCraft Launcher › Settings › AI agents), found through the connection
+      Run the MCP server on stdio. Every tool call goes to the open Atelier Quill window while AI
+      agents may use it (Atelier Gate › Settings › AI agents), found through the connection
       file the window publishes in the settings folder: no port or token to configure, and an app
       opened after the session started is found too. Otherwise the call runs in a session without
-      a window. While agents may use VectorCraft but it is closed, the choice in Preferences › AI
-      Integrations applies (open VectorCraft, a session without a window in the agent folders, or
+      a window. While agents may use Atelier Quill but it is closed, the choice in Preferences › AI
+      Integrations applies (open Atelier Quill, a session without a window in the agent folders, or
       an error); --when-closed overrides it. Files of the open window's agent requests stay in the
       agent folders set there (Documents/ArtCraft/Agents/VectorCraft when none is set); the
       agent_folders tool names them. --headless always runs without a window.
@@ -324,7 +324,7 @@ fn accepting_grants(mut h: Headless, allow: bool) -> Headless {
 }
 
 /// The stderr line `mcp --connect` prints: the flag works for one more release.
-const CONNECT_DEPRECATED: &str = "vectorcraft-cli: --connect is deprecated and will be removed in a later release; plain `vectorcraft-cli mcp` finds the open VectorCraft window while AI agents are on in ArtCraft Launcher › Settings › AI agents";
+const CONNECT_DEPRECATED: &str = "vectorcraft-cli: --connect is deprecated and will be removed in a later release; plain `vectorcraft-cli mcp` finds the open Atelier Quill window while AI agents are on in Atelier Gate › Settings › AI agents";
 
 /// `mcp`: the open VectorCraft window while the person lets agents use it (the ArtCraft Launcher's
 /// switch), found through its connection file on every tool call, otherwise a headless session
@@ -406,7 +406,7 @@ fn mcp(args: &[String], safe_mode: bool) -> Result<(), String> {
             // No settings folder (no home folder): no window can be found either, so `--when-closed error`
             // refuses rather than answering from a session the agent didn't ask for.
             None if when_closed == Some(WhenAppClosed::Error) => {
-                return Err("VectorCraft's settings folder can't be found (no home folder), so its window can't be either: open VectorCraft, or run `mcp` without `--when-closed error`".into());
+                return Err("Atelier Quill's settings folder can't be found (no home folder), so its window can't be either: open Atelier Quill, or run `mcp` without `--when-closed error`".into());
             }
             None => Box::new(with_stores(Headless::with_document())),
         }
