@@ -18,6 +18,7 @@ mod container;
 mod curvedstrokeedges;
 mod dither;
 pub(super) mod fontchange;
+mod framebuffer;
 mod freeform;
 mod fxzoom;
 mod isolation;
@@ -31,7 +32,7 @@ mod movedstroke;
 mod objectfx;
 mod paintedbrush;
 mod paintedlook;
-mod placed_document;
+pub(crate) mod placed_document;
 mod rasterize;
 mod setup;
 mod strokegradient;
@@ -40,6 +41,7 @@ mod tileedge;
 mod typeedges;
 mod viewraster;
 mod widthzoom;
+mod words;
 
 fn rect_node(d: &mut Document, r: Rect, fill: Paint, stroke: Paint, w: f64) -> Node {
     let id = d.alloc_id();
