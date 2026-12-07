@@ -108,6 +108,7 @@ impl GraphDesign {
             let mut e = n.extras_mut();
             e.graph = None;
             e.series_index = None;
+            e.graph_design_art = false;
         }
         if let Some(ch) = n.children_mut() {
             let old = std::mem::take(ch);
@@ -574,6 +575,9 @@ fn is_zero(n: &usize) -> bool {
 pub const DEFAULT_FILLED_LINE_WIDTH: f64 = 3.0;
 pub const MIN_FILLED_LINE_WIDTH: f64 = 0.01;
 pub const MAX_FILLED_LINE_WIDTH: f64 = 1000.0;
+
+/// The weight of the black outline Draw Filled Lines draws around each band, in points.
+pub const FILLED_LINE_OUTLINE_WIDTH: f64 = 0.25;
 
 impl GraphSpec {
     /// How wide Draw Filled Lines draws a line, in points: [`Self::line_width`], else [`DEFAULT_FILLED_LINE_WIDTH`]. A
