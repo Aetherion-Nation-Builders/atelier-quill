@@ -1,11 +1,11 @@
 //! Vector Halftone's live art: drawn as dots, following its settings, kept while the art doesn't
 //! change, and refused past the caps.
 
+use craft_geom::{Affine, Rect, shapes};
 use serde_json::{Value, json};
 use vectorcraft_color::{Color, Paint};
 use vectorcraft_doc::{Appearance, Document, Effect, Node};
 use vectorcraft_effects::addons::halftone::HALFTONE;
-use vectorcraft_geom::{Affine, Rect, shapes};
 
 use super::{SAMPLED, art, drafted_art};
 use crate::{RenderOptions, Renderer};
@@ -134,4 +134,25 @@ fn unclipped_dots_reach_past_the_object() {
     let dots = art(&d, &n).unwrap().visual_bounds().unwrap();
     assert!(b.x0 <= dots.x0 && b.y0 <= dots.y0 && b.x1 >= dots.x1 && b.y1 >= dots.y1, "{b:?} holds {dots:?}");
     assert!(dots.x0 < 50.0, "the inverted white around the object gets dots: {dots:?}");
+}
+
+#[test]
+fn thin_scattered_art_can_be_sampled_within_render_limits() {
+    use vectorcraft_effects::addons::halftone::Halftone;
+    for bounds in
+        [Rect::new(0.0, 0.0, 10000.0, 1.0), Rect::new(-1.0, -10000.0, 0.0, 0.0), Rect::new(0.0, 0.0, 8191.0, 1.0), Rect::new(20.0, 20.0, 30.0, 30.0)]
+    {
+        for mono in [true, false] {
+            let (d, n) = doc(0.0, 10.0, json!({"screening": "scattered", "frequency": 72, "mode": if mono { "mono" } else { "cmyk" }}));
+            let h = Halftone::of(&n).unwrap();
+            let (region, scale) = h.plan(bounds).unwrap();
+            let plain = Node::path(n.id, shapes::rectangle(bounds), Appearance::basic(Paint::solid(Color::BLACK), Paint::None, 0.0));
+            assert!(super::sample(&d, vec![plain], region, scale, mono, false).is_some(), "{bounds:?}, mono={mono}");
+            let (w, h) = crate::raster_size(region, scale).unwrap();
+            assert!(w <= 32768 && h <= 32768, "{w} by {h} exceeds the renderer's side limit");
+            assert!((f64::from(w) - region.width() * scale).abs() <= 1.0);
+            assert!((f64::from(h) - region.height() * scale).abs() <= 1.0);
+            assert!(region.x0 < bounds.x0 && region.y0 < bounds.y0 && region.x1 > bounds.x1 && region.y1 > bounds.y1);
+        }
+    }
 }

@@ -685,6 +685,7 @@ impl Transaction {
 /// options a command keeps for its next run. [`transaction`] puts it back when a run fails, and so
 /// does `plugin.panelEvent` when the commands a panel answered with fail.
 pub(crate) struct Saved {
+    swatch_renames: crate::swatch_state::Notifications,
     paint: crate::PaintDefaults,
     fill_active: bool,
     draw_mode: crate::DrawMode,
@@ -697,6 +698,7 @@ pub(crate) struct Saved {
     prefs: crate::Prefs,
     menu: super::menucmds::MenuState,
     gradient_stop: Option<(usize, super::gradient::StopOwner)>,
+    gradient_mid: Option<(usize, super::gradient::StopOwner)>,
     freeform_point: Option<(usize, super::gradient::StopOwner)>,
     active_appearance_item: Option<super::appearance::ActiveItem>,
     eyedropper_sample: Option<Arc<vectorcraft_doc::Node>>,
@@ -712,6 +714,7 @@ pub(crate) struct Saved {
 impl Saved {
     pub(crate) fn of(s: &Session) -> Saved {
         Saved {
+            swatch_renames: s.swatch_renames.clone(),
             paint: s.paint.clone(),
             fill_active: s.fill_active,
             draw_mode: s.draw_mode,
@@ -724,6 +727,7 @@ impl Saved {
             prefs: s.prefs.clone(),
             menu: s.menu.clone(),
             gradient_stop: s.gradient_stop,
+            gradient_mid: s.gradient_mid,
             freeform_point: s.freeform_point,
             active_appearance_item: s.active_appearance_item.clone(),
             eyedropper_sample: s.eyedropper_sample.clone(),
@@ -738,6 +742,7 @@ impl Saved {
     }
 
     pub(crate) fn restore(self, s: &mut Session) {
+        s.swatch_renames = self.swatch_renames;
         s.paint = self.paint;
         s.fill_active = self.fill_active;
         s.draw_mode = self.draw_mode;
@@ -750,6 +755,7 @@ impl Saved {
         s.prefs = self.prefs;
         s.menu = self.menu;
         s.gradient_stop = self.gradient_stop;
+        s.gradient_mid = self.gradient_mid;
         s.freeform_point = self.freeform_point;
         s.active_appearance_item = self.active_appearance_item;
         s.eyedropper_sample = self.eyedropper_sample;

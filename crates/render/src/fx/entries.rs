@@ -70,7 +70,7 @@ pub(super) enum KeptImage {
 pub(crate) struct ShadowEntry {
     pub(super) node: Drawn,
     pub(super) linear: [u64; 4],
-    pub(super) anchor: vectorcraft_geom::Point,
+    pub(super) anchor: craft_geom::Point,
     /// Pixel offset of the raster's top-left from the anchor's view position.
     pub(super) rel: (f64, f64),
     pub(super) image: std::sync::Arc<vello_cpu::Pixmap>,
@@ -456,6 +456,8 @@ pub(crate) struct FxGeom {
     /// The node with its gradients moved along with its effects, when they move.
     pub(super) carried: Option<Arc<Node>>,
     pub(super) items: Vec<Option<ItemGeom>>,
+    /// Painted bounds for the document raster resolution, measured when object filters need them.
+    pub(super) painted_bounds: Option<(u64, Option<Rect>)>,
     pub(crate) stamp: u64,
 }
 

@@ -403,6 +403,35 @@ fn bounding_box(eps: &[u8]) -> String {
 }
 
 #[test]
+fn eps_save_as_refuses_an_editing_copy_of_a_scoped_document() {
+    for (several, use_artboards) in [(false, true), (true, false)] {
+        let (mut app, written, _) = desktop("art.eps");
+        if several {
+            app.run("artboard.new", json!({"name": "Second"})).unwrap();
+        }
+        save_as(&mut app, "file.saveAs");
+        set(&mut app, "useArtboards", json!(use_artboards));
+        set(&mut app, "editableEps", json!(true));
+        assert!(!ok(&mut app));
+        assert_eq!(open_dialogs(&mut app), 1);
+        assert!(written.borrow().is_empty());
+    }
+}
+
+#[test]
+fn eps_save_as_can_include_an_editing_copy_with_use_artboards_off() {
+    let (mut app, written, _) = desktop("art.eps");
+    save_as(&mut app, "file.saveAs");
+    assert_eq!(dialog(&mut app).bool("useArtboards"), Some(false));
+    set(&mut app, "editableEps", json!(true));
+    assert!(ok(&mut app), "saved: {}", app.ui.status);
+    assert_eq!(open_dialogs(&mut app), 0);
+    let written = written.borrow();
+    let [(_, bytes)] = written.as_slice() else { panic!("expected one saved EPS") };
+    assert!(vectorcraft_eps::has_editable_eps_data(bytes));
+}
+
+#[test]
 fn eps_save_as_shows_use_artboards_off_and_writes_the_art_or_the_artboard() {
     let (mut app, written, _) = desktop("art.eps");
     save_as(&mut app, "file.saveAs");
@@ -514,10 +543,12 @@ fn eps_save_transparency_follows_the_color_preview() {
 }
 
 /// The open dialog's labelled controls with their bounds, as a screen reader is told them, after a few frames of a
-/// 1440x900 window.
+/// 1440x900 window. Text fields are left out: the Range field carries the Range choice's name, and the nodes come in
+/// no fixed order, so a lookup by name could return the field.
 fn labelled_controls(app: &mut VectorcraftApp) -> Vec<(String, egui::Rect)> {
     accessible_nodes(app)
         .iter()
+        .filter(|(_, node)| node.role() != egui::accesskit::Role::TextInput)
         .filter_map(|(_, node)| {
             let b = node.bounds()?;
             Some((node.label()?.to_string(), egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32))))

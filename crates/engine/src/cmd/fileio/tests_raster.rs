@@ -191,9 +191,8 @@ fn black_output_rich_draws_pure_cmyk_black_as_rgb_black_in_png() {
     assert_eq!(centre(&mut s), rich, "a rich black shows the same either way");
 }
 
-/// Output All Blacks as Rich Black reaches a CMYK document composed from ink planes (one with a
-/// blending mode) as it does one drawn directly, and leaves CMYK-model exports alone: only RGB
-/// output changes.
+/// Output All Blacks as Rich Black reaches a CMYK document, which is composed from ink planes (here
+/// with a blending mode), and leaves CMYK-model exports alone: only RGB output changes.
 #[test]
 fn black_output_rich_covers_ink_plane_documents_and_leaves_cmyk_exports_alone() {
     let mut s = Session::new();
@@ -325,7 +324,7 @@ fn a_raster_export_says_nothing_of_images_another_thread_could_not_decode() {
         key: "broken".into(),
         width: 2,
         height: 1,
-        xf: vectorcraft_geom::Affine::scale(20.0),
+        xf: craft_geom::Affine::scale(20.0),
         link: None,
         placement: Default::default(),
         pixels: None,

@@ -55,12 +55,16 @@ pub struct Services {
     /// The system clipboard (desktop). Without it (tests, the web before its host sets one) copies
     /// stay inside the app.
     pub clipboard: Option<Box<dyn ClipboardBackend>>,
+    /// Takes a clipboard snapshot whose data can be read on the paste worker.
+    pub clipboard_read_later: Option<crate::sysclip::PrepareClipboardRead>,
+    /// The clipboard sequence recorded by the last successful write on this host.
+    pub clipboard_written_sequence: Option<fn() -> Option<u32>>,
     /// Makes a second clipboard connection on the paste probe's own thread (Linux), so an
     /// unresponsive clipboard owner never stalls a frame. Without it Paste checks the clipboard in
     /// line, a few times a second.
     pub clipboard_probe: Option<Box<dyn FnOnce() -> Box<dyn ClipboardBackend> + Send>>,
     /// The pen the host reads itself (tablet APIs the window system doesn't route): the same
-    /// handle the host installs for the framework's pointer feed.
+    /// handle the host installs for the framework's pointer feed ([`crate::stylus::share_pen`]).
     pub pen: Option<PenSource>,
     /// Told whether the active tool reads an airbrush pen's finger wheel (Windows: the host opens
     /// the tablet driver's Wintab context only while it does). Without it nothing is told.

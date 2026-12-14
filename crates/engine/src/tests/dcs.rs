@@ -198,6 +198,56 @@ fn update_link_reads_the_plates_again() {
 }
 
 #[test]
+fn pasted_dcs_link_keeps_its_spot_rename_after_reopening_and_updating() {
+    let dir = temp_dir("pasted-ink");
+    let source = write(&dir, "pic.eps", &two_plates());
+    let saved = dir.join("doc.vectorcraft").to_string_lossy().into_owned();
+    let mut s = session();
+    let placed = s.execute("file.place", &json!({ "path": source })).unwrap();
+    s.execute("select.set", &json!({ "ids": placed["ids"] })).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("file.new", &json!({ "width": 100, "height": 100 })).unwrap();
+    s.execute("swatch.new", &json!({ "name": "PANTONE 185 C", "color": "#0000ff", "global": true, "spot": true })).unwrap();
+    let pasted = s.execute("edit.paste", &json!({ "swatchConflict": "add" })).unwrap();
+    let id = image_of(&s, &pasted["ids"][0]).id;
+    let check = |s: &Session, samples: [u8; 4]| {
+        let d = &s.doc().unwrap().doc;
+        let NodeKind::Image(im) = &d.node(id).unwrap().kind else { not_an_image() };
+        let separated = d.images[&im.key].separated().unwrap();
+        assert_eq!(separated.plates[1].name, "PANTONE 185 C 2");
+        assert_eq!(separated.plates[1].data, samples);
+    };
+    check(&s, [128, 0, 128, 0]);
+    s.execute("document.save", &json!({ "path": saved })).unwrap();
+    let mut s = Session::new();
+    s.execute("document.open", &json!({ "path": saved })).unwrap();
+    check(&s, [128, 0, 128, 0]);
+    let changed = single_file(
+        &[("Cyan", plate_eps([0; 4])), ("PANTONE 185 C", plate_eps([255, 0, 255, 0]))],
+        "%%CMYKCustomColor: 0 .91 .76 0 (PANTONE 185 C)\n",
+    );
+    std::fs::write(&source, changed).unwrap();
+    let updated = s.execute("links.update", &json!({ "ids": [id.0] })).unwrap();
+    assert_eq!(updated["updated"], json!([id.0]));
+    check(&s, [0, 255, 0, 255]);
+    let moved = dir.join("moved.eps");
+    std::fs::rename(&source, &moved).unwrap();
+    s.execute("links.relink", &json!({ "ids": [id.0], "path": moved })).unwrap();
+    check(&s, [0, 255, 0, 255]);
+
+    let collision = single_file(
+        &[("PANTONE 185 C", plate_eps([127; 4])), ("PANTONE 185 C 2", plate_eps([255; 4]))],
+        "%%CMYKCustomColor: 0 .91 .76 0 (PANTONE 185 C)\n%%+ 0 .5 .5 0 (PANTONE 185 C 2)\n",
+    );
+    std::fs::write(&moved, collision).unwrap();
+    let update = s.execute("links.update", &json!({ "ids": [id.0] })).unwrap();
+    assert_eq!(update["updated"], json!([]));
+    assert_eq!(update["missing"], json!([]));
+    assert!(update["warnings"][0].as_str().unwrap().contains("image plate names cannot be stored"), "{update}");
+    check(&s, [0, 255, 0, 255]);
+}
+
+#[test]
 fn update_link_takes_the_files_new_clipping_path() {
     let dir = temp_dir("update-clip");
     let path = write(&dir, "pic.eps", &two_plates());
@@ -244,9 +294,9 @@ fn update_and_relink_draw_the_files_clipping_path_through_a_distorted_images_cor
     };
     let on_page = |s: &Session, x: f64| {
         let map = node(s).image_map().unwrap();
-        [(0.0, 0.0), (x, 0.0), (x, 2.0), (0.0, 2.0)].map(|(px, py)| map.apply(vectorcraft_geom::Point::new(px, py)).unwrap())
+        [(0.0, 0.0), (x, 0.0), (x, 2.0), (0.0, 2.0)].map(|(px, py)| map.apply(craft_geom::Point::new(px, py)).unwrap())
     };
-    let matches = |found: &[vectorcraft_geom::Point], want: &[vectorcraft_geom::Point]| {
+    let matches = |found: &[craft_geom::Point], want: &[craft_geom::Point]| {
         found.len() == want.len() && want.iter().all(|w| found.iter().any(|f| f.distance(*w) < 1e-6))
     };
     assert!(matches(&anchors(&s), &on_page(&s, 1.0)), "the left half: {:?} vs {:?}", anchors(&s), on_page(&s, 1.0));
@@ -290,7 +340,7 @@ fn place_with_replace_draws_the_files_clipping_path_through_a_distorted_images_c
     let anchors: Vec<_> = path.anchors().map(|(_, _, a)| a.p).collect();
     // The left half of the 2 × 2 pixels, where the corners put it.
     let map = node.image_map().unwrap();
-    let want = [(0.0, 0.0), (1.0, 0.0), (1.0, 2.0), (0.0, 2.0)].map(|(x, y)| map.apply(vectorcraft_geom::Point::new(x, y)).unwrap());
+    let want = [(0.0, 0.0), (1.0, 0.0), (1.0, 2.0), (0.0, 2.0)].map(|(x, y)| map.apply(craft_geom::Point::new(x, y)).unwrap());
     assert!(anchors.len() == want.len() && want.iter().all(|w| anchors.iter().any(|a| a.distance(*w) < 1e-6)), "{anchors:?} vs {want:?}");
 }
 
@@ -844,7 +894,7 @@ fn a_clipping_path_given_another_fill_rule_is_not_the_files_and_stays() {
     s.edit("rule", |d, _| {
         let clip = d.node(group).and_then(|g| g.children()).map(|ch| ch[0].id).unwrap();
         if let Some(Node { kind: NodeKind::Path { rule, .. }, .. }) = d.node_mut(clip) {
-            *rule = vectorcraft_geom::FillRule::EvenOdd;
+            *rule = craft_geom::FillRule::EvenOdd;
         }
         Ok(())
     })
@@ -869,7 +919,7 @@ fn an_even_odd_clipping_path_is_placed_and_matched_under_the_nonzero_rule() {
     let id = image_of(&s, &r["ids"][0]).id;
     let doc = &s.doc().unwrap().doc;
     let clip = &doc.node(group).and_then(|g| g.children()).expect("the file's clip group")[0];
-    assert!(matches!(clip.kind, NodeKind::Path { rule: vectorcraft_geom::FillRule::NonZero, clipping: true, .. }), "{:?}", clip.kind);
+    assert!(matches!(clip.kind, NodeKind::Path { rule: craft_geom::FillRule::NonZero, clipping: true, .. }), "{:?}", clip.kind);
     // The file without its clipping path: the group's clipping path is the file's, and goes.
     let unclipped = String::from_utf8(two_plates()).unwrap().replacen("closepath clip newpath", "closepath newpath     ", 1);
     std::fs::write(&path, unclipped.as_bytes()).unwrap();

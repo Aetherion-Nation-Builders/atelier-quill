@@ -70,7 +70,7 @@ fn control_rotate_view_gesture_turns_the_canvas_and_reset_restores_it() {
     let ctx = crate::testing::ui_context();
     super::synthetic::key_frame(&mut app, &ctx, vec![]);
     let view = app.view_mut().unwrap();
-    view.center = vectorcraft_geom::Point::new(200.0, 150.0);
+    view.center = craft_geom::Point::new(200.0, 150.0);
     view.zoom = 1.0;
     let revision = app.session.active().unwrap().revision;
     let send = super::synthetic::control;
@@ -89,7 +89,7 @@ fn control_rotate_view_gesture_turns_the_canvas_and_reset_restores_it() {
     );
     let view = app.view().unwrap();
     assert!((view.rotation - 90.0).abs() < 1e-3, "{}", view.rotation);
-    assert_eq!(view.center, vectorcraft_geom::Point::new(200.0, 150.0));
+    assert_eq!(view.center, craft_geom::Point::new(200.0, 150.0));
     assert_eq!(view.zoom, 1.0);
     assert_eq!(app.session.active().unwrap().revision, revision, "navigation does not edit the document");
     let reset = control_response(&mut app, &ctx, "engine.execute", json!({"command": "view.rotateReset", "params": {}}));
@@ -105,7 +105,7 @@ fn control_rotate_view_keeps_press_coordinates_and_shift_snapping_across_request
     let ctx = crate::testing::ui_context();
     super::synthetic::key_frame(&mut app, &ctx, vec![]);
     let view = app.view_mut().unwrap();
-    view.center = vectorcraft_geom::Point::new(200.0, 150.0);
+    view.center = craft_geom::Point::new(200.0, 150.0);
     view.zoom = 1.0;
     view.rotation = 30.0;
     let send = super::synthetic::control;
@@ -163,7 +163,7 @@ fn control_rotate_view_rejects_malformed_packets_without_leaving_a_press() {
         let ctx = crate::testing::ui_context();
         super::synthetic::key_frame(&mut app, &ctx, vec![]);
         let view = app.view_mut().unwrap();
-        view.center = vectorcraft_geom::Point::new(200.0, 150.0);
+        view.center = craft_geom::Point::new(200.0, 150.0);
         view.zoom = 1.0;
         super::synthetic::control(&mut app, &ctx, "ui.tool.select", json!({"tool": "rotateView"}));
         super::synthetic::control(&mut app, &ctx, "ui.pointer", json!({"events": [{"kind": "down", "x": 300, "y": 150}]}));
@@ -185,7 +185,7 @@ fn control_rotate_view_screen_events_require_a_live_press() {
     super::synthetic::key_frame(&mut app, &ctx, vec![]);
     let c = app.canvas_view().unwrap().rect.center();
     let view = app.view_mut().unwrap();
-    view.center = vectorcraft_geom::Point::new(1200.0, 900.0);
+    view.center = craft_geom::Point::new(1200.0, 900.0);
     view.zoom = 2.0;
     let send = super::synthetic::control;
     send(&mut app, &ctx, "ui.tool.select", json!({"tool": "rotateView"}));
@@ -518,6 +518,30 @@ fn rotate_view_tool_drag_on_the_canvas_turns_the_view() {
     assert_eq!(art(&w), before_art, "turning the view leaves the art where it is");
 }
 
+/// As the Rotate View tool's hint says: Shift held during a drag turns the view in 15° steps, and a double-click on the
+/// canvas resets the rotation.
+#[test]
+fn rotate_view_tool_steps_with_shift_and_resets_on_a_double_click() {
+    let mut w = Window::new();
+    w.app.run("view.rotateReset", json!({})).unwrap();
+    w.app.select_tool("rotateView");
+    w.after(0.0, vec![]);
+    let center = w.app.canvas_view().unwrap().rect.center();
+    let at = |deg: f32| center + egui::Vec2::angled(deg.to_radians()) * 100.0;
+    let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::SHIFT };
+    w.after(0.0, vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT), egui::Event::PointerMoved(at(0.0)), press(at(0.0), true)]);
+    w.after(0.05, vec![egui::Event::PointerMoved(at(10.0))]);
+    w.after(0.05, vec![egui::Event::PointerMoved(at(17.0))]);
+    assert_eq!(w.rotation(), 15.0, "17° goes to the nearest step, not to 0° or 45°");
+    w.after(0.05, vec![press(at(17.0), false)]);
+    w.after(0.0, vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+    assert_eq!(w.rotation(), 15.0, "the release keeps the step");
+    w.click(2.0, egui::PointerButton::Primary, at(60.0));
+    assert_eq!(w.rotation(), 15.0, "one click leaves the rotation");
+    w.click(0.1, egui::PointerButton::Primary, at(60.0));
+    assert_eq!(w.rotation(), 0.0, "the second click resets it");
+}
+
 /// An arrow key with the Rotate View tool selected moves the selected art, as with the other tools,
 /// and leaves the view's angle as it is.
 #[test]
@@ -536,11 +560,12 @@ fn arrow_key_with_the_rotate_view_tool_moves_the_selection() {
 }
 
 /// A lone Alt tap with the Rotate View tool selected and the canvas holding the keys leaves the
-/// menu bar unfocused, as with the other tools. The window runs as on Windows, where an unclaimed
-/// Alt tap focuses the menu bar.
+/// menu bar unfocused, as with the other tools. The window runs as on Windows with General › Alt Key
+/// Selects the Menu Bar on, where an unclaimed Alt tap focuses the menu bar.
 #[test]
 fn alt_tap_with_the_rotate_view_tool_keeps_the_keys_on_the_canvas() {
     let mut w = Window::new();
+    w.app.session.prefs.alt_selects_menu_bar = true;
     craft::ui::testing::windows::set_os(&w.ctx, craft::host::target::Os::Windows);
     w.app.select_tool("rotateView");
     w.after(0.0, vec![]);
@@ -619,6 +644,25 @@ fn escape_ends_one_thing_at_a_time() {
     assert_eq!((isolated(&w), w.rotation()), (false, 30.0), "the second leaves isolation mode");
     w.escape(0.2);
     assert_eq!(w.rotation(), 0.0, "the third resets the view");
+}
+
+/// With Escape Deselects on (#11352), the Pen's path and the rotated view each take an Escape before one deselects.
+#[test]
+fn the_pens_path_and_a_rotated_view_end_before_escape_deselects() {
+    let mut w = Window::new();
+    w.app.run("prefs.set", json!({"key": "escapeDeselects", "value": true})).unwrap();
+    w.app.select_tool("pen");
+    let c = w.app.canvas_view().unwrap().rect.center();
+    w.click(0.0, egui::PointerButton::Primary, c);
+    w.click(0.1, egui::PointerButton::Primary, c + egui::vec2(60.0, 10.0));
+    assert!(w.app.session.tool_ends_on_escape(w.app.view_info()), "a path is being drawn");
+    w.escape(0.2);
+    assert!(!w.app.session.tool_ends_on_escape(w.app.view_info()), "the first Escape ends the path");
+    assert_eq!((selected(&w.app), w.rotation()), (1, 30.0), "and keeps the path selected");
+    w.escape(0.2);
+    assert_eq!((selected(&w.app), w.rotation()), (1, 0.0), "the second resets the view");
+    w.escape(0.2);
+    assert_eq!(selected(&w.app), 0, "the third deselects");
 }
 
 /// The Escape that leaves the Artboard tool leaves the view as it is; the next resets it.
