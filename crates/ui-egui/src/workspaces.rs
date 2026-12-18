@@ -635,7 +635,7 @@ fn export_workspace(app: &mut VectorcraftApp, key: &str, path: Option<String>) -
     if bytes.len() > WORKSPACE_FILE_LIMIT {
         return Err("This workspace is too large to export".into());
     }
-    let filters = vec![FileFilter::new(tl!("VectorCraft Workspace"), &[WORKSPACE_EXT])];
+    let filters = vec![FileFilter::new(tl!("Atelier Quill Workspace"), &[WORKSPACE_EXT])];
     let context = WriteContext { owner: Owner::Free, over: None };
     write_named_in(app, context, path, "Workspace.vcworkspace", filters, bytes, |app, path| {
         app.status("Workspace exported");
@@ -710,7 +710,7 @@ fn import_workspace(app: &mut VectorcraftApp, path: Option<String>) -> Result<Va
     if let Some(path) = path {
         return read(app, &path);
     }
-    let request = PickRequest::open("workspace").filter(tl!("VectorCraft Workspace"), &[WORKSPACE_EXT]);
+    let request = PickRequest::open("workspace").filter(tl!("Atelier Quill Workspace"), &[WORKSPACE_EXT]);
     Ok(file_asks::ask(app, request, Owner::Free, move |app, picked| match picked {
         Picked::Contents(files) => finish(app, files.into_iter().next().ok_or("cancelled")?.1),
         picked => read(app, &picked.first_path().ok_or("cancelled")?.to_string_lossy()),
