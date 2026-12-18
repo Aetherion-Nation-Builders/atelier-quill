@@ -1,25 +1,32 @@
 use super::bidi::{is_rtl, para_bidi_with, visual_order};
 use super::breaking::{
-    Metrics, PUSH_IN_SQUEEZE, Pen, break_line, candidates, drawn_after_tab, drawn_width, hangs, leader_outline, optical_hangs, optical_hangs_rtl,
-    optical_punct, optical_share, roman_share, squeeze_em, tab_advance, word_width,
+    KinsokuRules, Metrics, PUSH_IN_SQUEEZE, Pen, break_line, candidates, drawn_after_tab, drawn_width, hangs, leader_outline, optical_hangs,
+    optical_hangs_rtl, optical_punct, optical_share, roman_share, squeeze_em, tab_advance, word_width,
 };
 use super::region::Region;
 use super::vertical::{
     EM_CENTER, MojikumiRules, align_shift, compress_punctuation, dot_quarter, glyph_em, halve_punctuation, punct_half, space_japanese_and_latin,
 };
 use super::{
-    Affine, BidiInfo, Burasagari, CharStyle, Ctx, EPS, Flex, Justify, Kinsoku, KinsokuShoriType, LeadingModel, LineFit, LineInfo, ListMarker,
-    ParaStyle, Params, Point, Punct, Range, SGlyph, SingleWordJustify, TextObject, apply_desired, cap_x_heights, compose, fit_line, hyphen_glyph,
-    is_cjk, is_word_space, kashida, mark_word_ends, no_line_end, no_line_start, style_metrics,
+    Affine, BidiInfo, Burasagari, CharStyle, Ctx, EPS, Flex, Justify, KinsokuShoriType, LeadingModel, LineFit, LineInfo, ListMarker, ParaStyle,
+    Params, Point, Punct, Range, SGlyph, SingleWordJustify, TextObject, apply_desired, cap_x_heights, compose, fit_line, hyphen_glyph, is_cjk,
+    is_word_space, kashida, mark_word_ends, style_metrics,
 };
 use crate::justify::is_format_control;
-use crate::shape::{keep_inseparable_pairs, keep_korean_words, repeat_base, repeated_char, shape_range};
+use crate::shape::{keep_inseparable_pairs, keep_inseparable_sequences, keep_korean_words, repeat_base, repeated_char, shape_range};
 use std::cell::Cell;
 
 /// Does paragraph `para` push characters in (Kinsoku Shori Type Push In First or Push Out First,
 /// with kinsoku on)?
 fn pushes_in(para: &ParaStyle) -> bool {
-    para.kinsoku != Kinsoku::None && para.kinsoku_type != KinsokuShoriType::PushOutOnly
+    !KinsokuRules::of(para).is_none() && para.kinsoku_type != KinsokuShoriType::PushOutOnly
+}
+
+/// May paragraph `para` push one of glyphs `sg` in onto a line: does it push characters in, and
+/// hold a character its kinsoku rules keep off a line's start or end?
+pub(super) fn may_push_in(para: &ParaStyle, sg: &[SGlyph]) -> bool {
+    let kinsoku = KinsokuRules::of(para);
+    pushes_in(para) && sg.iter().any(|g| kinsoku.cannot_start(g.ch) || kinsoku.cannot_end(g.ch))
 }
 
 /// Paragraphs longer than this (glyphs) are always broken line by line.
@@ -55,9 +62,10 @@ fn compose_para(
     let composer = cx.opts.composer.unwrap_or(para.composer);
     // A paragraph whose commas or full stops may hang is composed line by line (as the Japanese
     // single-line composer does).
-    let may_hang = para.burasagari != Burasagari::None && sg.iter().any(hangs);
+    let kinsoku = KinsokuRules::of(para);
+    let may_hang = para.burasagari != Burasagari::None && sg.iter().any(|g| hangs(g, kinsoku));
     // So is a paragraph that may push characters kinsoku keeps off a line's ends in onto a line.
-    let may_push_in = pushes_in(para) && sg.iter().any(|g| no_line_start(g.ch) || no_line_end(g.ch));
+    let may_push_in = may_push_in(para, sg);
     // A tab's width depends on where it falls in its line, which the composer's fixed glyph widths
     // can't follow: such a paragraph is broken line by line ([`break_line`] measures its tabs).
     // The tab of a list marker is on the first line, with the marker, and has a fixed width.
@@ -100,7 +108,7 @@ fn compose_para(
         // Only the first line's first word is known here. Later lines are placed as the composed
         // lines need: each fits its width, so its first word does too. It is measured as the line
         // loop measures it, with Mojikumi's narrower start and end.
-        let word = if first { word_width(sg, 0, line_end, para.kinsoku) - start_credit(0) } else { 0.0 };
+        let word = if first { word_width(sg, 0, line_end, kinsoku, para.burasagari) - start_credit(0) } else { 0.0 };
         let Some((b, x0, x1, _)) = sim.place(m, ind_l, para.right_indent, word) else { break };
         let w = x1 - x0 - ind_l - para.right_indent;
         widths.push(w);
@@ -119,7 +127,7 @@ fn compose_para(
     let width = |k: usize| widths.get(k).copied().unwrap_or(last);
     // Lines from `uniform_from` on are interchangeable (same width).
     let uniform_from = widths.iter().rposition(|&w| (w - last).abs() > EPS).map_or(0, |k| k + 1);
-    let cands = candidates(cx.text, sg, para.hyphenate.then_some(&para.hyphenation), para.kinsoku);
+    let cands = candidates(cx.text, sg, para.hyphenate.then_some(&para.hyphenation), kinsoku);
     let justify_last = para.justify == Justify::JustifyAll;
     let hyphen_limit = usize::try_from(para.hyphenation.hyphen_limit).unwrap_or(usize::MAX);
     let params = |tolerance| Params { justify_last, ragged, tolerance, uniform_from, hyphen_limit };
@@ -277,12 +285,17 @@ fn prepare_paragraph<'a, 'text>(
         keep_korean_words(&mut sg);
     }
     // Bunri-Kinshi keeps inseparable pairs on one line, while kinsoku is on.
-    if para.bunri_kinshi && para.kinsoku != Kinsoku::None {
-        keep_inseparable_pairs(text, &mut sg);
+    // A custom set keeps its own inseparable sequences instead.
+    match KinsokuRules::of(para) {
+        _ if !para.bunri_kinshi => {}
+        KinsokuRules::Custom(set) => keep_inseparable_sequences(text, &mut sg, &set.inseparable),
+        rules if !rules.is_none() => keep_inseparable_pairs(text, &mut sg),
+        _ => {}
     }
     // Japanese composition (the paragraph's Mojikumi set): every punctuation mark set half width,
     // or consecutive punctuation sharing one half-em space…
-    let rules = MojikumiRules::of(para.mojikumi);
+    let (before_roman, after_roman) = para.mojikumi_roman_spacing();
+    let rules = MojikumiRules { wakan: before_roman != 0 || after_roman != 0, ..MojikumiRules::of(para.mojikumi) };
     let mut compressed = if rules.half {
         halve_punctuation(&mut sg)
     } else if rules.share {
@@ -290,8 +303,8 @@ fn prepare_paragraph<'a, 'text>(
     } else {
         vec![]
     };
-    // …and a quarter em between Japanese and Latin text.
-    let mut wakan = if rules.wakan { space_japanese_and_latin(&mut sg) } else { vec![] };
+    // The preset can also add space between Japanese and Latin text, with independent overrides on each side.
+    let mut wakan = if rules.wakan { space_japanese_and_latin(&mut sg, before_roman, after_roman) } else { vec![] };
     // Justification…: the glyphs at Desired word and letter spacing and glyph scaling, and how
     // far a justified line may move each one from it (Dynamic Text's Block on area type sets the
     // Desired word spacing to its word gap).
@@ -442,7 +455,8 @@ fn place_flow_line(cx: &mut Ctx<'_>, pen: &mut Pen<'_>, context: &mut PlacementC
         glyph.lead += half;
     }
     // The line's first word, as narrow as the line sets it at both ends.
-    let word = word_width(sg, *i, line_end, para.kinsoku);
+    let kinsoku = KinsokuRules::of(para);
+    let word = word_width(sg, *i, line_end, kinsoku, para.burasagari);
     // A composed line in a frame whose lines are not all as wide is placed at its own tallest
     // metrics, as the composer placed it (`shaped::Shaped`): its room is the room across its height.
     let composed_line = composed.as_ref().and_then(|lines| lines.get(*para_line)).is_some_and(|&(end, _)| end > *i);
@@ -487,7 +501,7 @@ fn place_flow_line(cx: &mut Ctx<'_>, pen: &mut Pen<'_>, context: &mut PlacementC
                     let hyphen = if hyphenated { end.checked_sub(1).and_then(|k| glyphs.get(k)).map_or(0.0, |g| hyphen_glyph(g).adv) } else { 0.0 };
                     // The last glyph's end trim comes off where it is drawn, before the tabs after it.
                     let credit = trimmed.checked_sub(1).filter(|&k| k >= start).and_then(|k| line_end.get(k).map(|&trim| (k, trim)));
-                    drawn_width(glyphs, &drawn, &para.tabs, ind_l, credit) + hyphen <= width + EPS
+                    drawn_width(glyphs, &drawn, &para.tabs, para.tab_interval(), ind_l, credit) + hyphen <= width + EPS
                 };
                 let fits: Option<&dyn Fn(usize, bool) -> bool> = (!cx.vertical && bidi.is_some_and(|b| b.has_rtl())).then_some(&drawn_fits);
                 let line = |ty| {
@@ -497,12 +511,13 @@ fn place_flow_line(cx: &mut Ctx<'_>, pen: &mut Pen<'_>, context: &mut PlacementC
                         start,
                         width,
                         &para.tabs,
+                        para.tab_interval(),
                         ind_l,
                         hyphenate,
                         // A right-to-left paragraph draws a burasagari mark inside its line
                         // ([`prepare_line_geometry`]): the line ends where it fits with the mark.
                         if *rtl { Burasagari::None } else { para.burasagari },
-                        para.kinsoku,
+                        kinsoku,
                         ty,
                         *hanging,
                         cx.vertical,
@@ -735,7 +750,7 @@ fn prepare_line_geometry(cx: &Ctx<'_>, t: &TextObject, paragraph: &ParagraphData
         trimmed -= 1;
     }
     let hyphen = (position.hyph && position.end > index).then(|| hyphen_glyph(&sg[position.end - 1]));
-    let rules = MojikumiRules::of(para.mojikumi).at_line_end(paragraph.rtl);
+    let rules = MojikumiRules { wakan: !paragraph.wakan.is_empty(), ..MojikumiRules::of(para.mojikumi) }.at_line_end(paragraph.rtl);
     let end_trim = trimmed
         .checked_sub(1)
         .filter(|&k| k >= index && rules.trims_line_end())
@@ -748,7 +763,8 @@ fn prepare_line_geometry(cx: &Ctx<'_>, t: &TextObject, paragraph: &ParagraphData
     // trim taken off where it is drawn.
     let measured: Vec<usize> = order.iter().map(|&offset| index + offset).filter(|&j| j < trimmed).collect();
     let trim_at = trimmed.checked_sub(1).filter(|&k| k >= index).map(|k| (k, end_trim));
-    let measured_width = drawn_width(sg, &measured, &para.tabs, position.ind_l, trim_at) + hyphen.as_ref().map_or(0.0, |g| g.adv);
+    let measured_width =
+        drawn_width(sg, &measured, &para.tabs, para.tab_interval(), position.ind_l, trim_at) + hyphen.as_ref().map_or(0.0, |g| g.adv);
     // The glyphs before `stop` in visual order, each with the advance it is set with. A list
     // marker does not hang: it is counted with no width.
     let visible = |stop: usize| -> (Vec<usize>, Vec<(&SGlyph, f64)>) {
@@ -782,7 +798,7 @@ fn prepare_line_geometry(cx: &Ctx<'_>, t: &TextObject, paragraph: &ParagraphData
     let hang = (paragraph.regions.is_some() && !paragraph.rtl && hyphen.is_none() && trimmed > index + 1)
         .then(|| sg.get(trimmed - 1))
         .flatten()
-        .filter(|g| hangs(g))
+        .filter(|g| hangs(g, KinsokuRules::of(para)))
         .map(|g| g.adv - end_trim)
         .filter(|_| match para.burasagari {
             Burasagari::None => false,
@@ -1054,7 +1070,7 @@ fn tabbed_natural_width(paragraph: &ParagraphData<'_, '_>, line: &LineGeometry, 
     for (k, &j) in measured.iter().enumerate().filter(|&(_, &j)| j < line.body) {
         let Some(g) = sg.get(j) else { continue };
         x += if g.ch == '\t' && g.len > 0 && is_tab_fixed(fixed, line.index, j) {
-            tab_advance(&paragraph.para.tabs, line.position.x0, x + line.opt_l, drawn_after_tab(sg, &measured, k)).0
+            tab_advance(&paragraph.para.tabs, paragraph.para.tab_interval(), line.position.x0, x + line.opt_l, drawn_after_tab(sg, &measured, k)).0
         } else if j + 1 == line.trimmed {
             g.adv - line.end_trim
         } else {
@@ -1227,6 +1243,12 @@ fn justify_flow_line(cx: &Ctx<'_>, paragraph: &ParagraphData<'_, '_>, line: &Lin
     LineJustification { per_space, per_gap, per_cjk, squeeze, fit, start_x, after, begun, kashidas, last_tab, trailing, fixed }
 }
 
+/// Indices of measured glyphs after a tab, in drawing order. An all-whitespace line has
+/// no measured glyphs, so do not scan its remaining spaces and tabs for every tab stop.
+fn measured_tab_remainder(order: impl Iterator<Item = usize>, index: usize, trimmed: usize) -> impl Iterator<Item = usize> {
+    order.take(if index == trimmed { 0 } else { usize::MAX }).map(move |offset| index + offset).filter(move |&j| j < trimmed)
+}
+
 /// The advance and leader of tab `glyph_index` of `line`, drawn at `order_index` of
 /// [`LineGeometry::order`], at pen position `x`: up to its stop ([`tab_advance`], measured from
 /// `tab_origin` less `tab_shift`, aligning the glyphs drawn after it), or, for the last tab of
@@ -1247,8 +1269,8 @@ fn tab_glyph<'p>(
     if !sg.get(glyph_index).is_some_and(|g| g.len > 0) {
         return (advance, "");
     }
-    let rest = line.order.iter().skip(order_index + 1).map(|&offset| line.index + offset).filter(|&j| j < line.trimmed).filter_map(|j| sg.get(j));
-    let (advance, leader) = tab_advance(&paragraph.para.tabs, tab_origin, x - tab_shift, rest);
+    let rest = measured_tab_remainder(line.order.iter().skip(order_index + 1).copied(), line.index, line.trimmed).filter_map(|j| sg.get(j));
+    let (advance, leader) = tab_advance(&paragraph.para.tabs, paragraph.para.tab_interval(), tab_origin, x - tab_shift, rest);
     if justification.last_tab != Some(glyph_index) {
         return (advance, leader);
     }
@@ -1373,8 +1395,9 @@ fn emit_flow_line(cx: &mut Ctx<'_>, pen: &mut Pen<'_>, paragraph: &ParagraphData
     let tab_shift = start_x - if paragraph.regions.is_some() { ax0 } else { position.ind_l };
     // RTL's logical trailing spaces precede the visible content. Keep them outside
     // the aligned content extent, just as LTR trailing spaces extend to its right. A tab among
-    // them keeps its own width.
-    let leading = order.iter().take_while(|&&offset| index + offset >= trimmed).count();
+    // them keeps its own width. A left-to-right or vertical line draws its trailing spaces last,
+    // so none of its glyphs lead, even on a line that holds only spaces and tabs.
+    let leading = if paragraph.rtl && !cx.vertical { order.iter().take_while(|&&offset| index + offset >= trimmed).count() } else { 0 };
     let leading_space_width: f64 = order.iter().take(leading).filter_map(|&offset| sg.get(index + offset)).map(|glyph| glyph.adv).sum();
     let mut x = start_x - leading_space_width;
     let mut x_end = start_x;
@@ -1495,5 +1518,24 @@ fn emit_flow_line(cx: &mut Ctx<'_>, pen: &mut Pen<'_>, paragraph: &ParagraphData
         for queued in &mut pen.queued {
             queued.0 = position.baseline;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::measured_tab_remainder;
+    use std::cell::Cell;
+
+    #[test]
+    fn whitespace_tab_remainders_do_not_visit_unmeasured_glyphs() {
+        let visits = Cell::new(0);
+        let order = [2, 1, 3, 4];
+        let observed = || order.iter().copied().inspect(|_| visits.set(visits.get() + 1));
+        assert_eq!(measured_tab_remainder(observed(), 7, 7).next(), None);
+        assert_eq!(visits.get(), 0, "a whitespace-only line must not scan its remainder");
+        // A line with content retains drawing order and excludes trailing whitespace.
+        assert_eq!(measured_tab_remainder(observed(), 7, 10).collect::<Vec<_>>(), [9, 8]);
+        assert_eq!(visits.get(), order.len(), "content still needs its alignment measurement");
+        assert_eq!(measured_tab_remainder(std::iter::empty(), 7, 10).next(), None, "a tab ending a content line has no remainder");
     }
 }

@@ -6,9 +6,9 @@
 //! point its X and Y name through `reference`, whether its W and H keep their proportions through
 //! `linked`, and the cropped image's resolution through `ppi`.
 
+use craft_geom::{Point, Rect, Vec2};
 use serde_json::{Value, json};
 use vectorcraft_doc::{Document, ImageObject, NodeId, NodeKind, Selection};
-use vectorcraft_geom::{Point, Rect, Vec2};
 
 use crate::bbox::{Handle, hit_handle};
 use crate::xform::CYAN;
@@ -27,7 +27,7 @@ pub const PPI_CHOICES: [f64; 5] = [72.0, 96.0, 150.0, 200.0, 300.0];
 pub const LINKED_MAX_PPI: f64 = 300.0;
 
 /// The reference point the box's X and Y name by default: its center (of the nine points of
-/// [`vectorcraft_geom::reference_point`], left to right and top to bottom).
+/// [`craft_geom::reference_point`], left to right and top to bottom).
 pub const CENTER: usize = 4;
 
 /// An image's own resolution in pixels per inch (along its denser side, measured on its pixel
@@ -84,7 +84,7 @@ pub fn edited_box(r: Rect, image: Rect, reference: usize, linked: bool, key: &st
     if !v.is_finite() {
         return None;
     }
-    let p = vectorcraft_geom::reference_point(r, reference);
+    let p = craft_geom::reference_point(r, reference);
     let (mut w, mut h) = (r.width(), r.height());
     let fit = |b: Rect| if b.width() <= image.width() + 1e-9 && b.height() <= image.height() + 1e-9 { slid_within(b, image) } else { b };
     match key {
@@ -273,6 +273,10 @@ impl Tool for CropImageTool {
         self.drag.is_some()
     }
 
+    fn edits_on_release(&self) -> bool {
+        false
+    }
+
     fn pointer(&mut self, cx: &ToolContext, ev: &PointerEvent) -> Vec<Action> {
         let Some((id, image, r)) = self.current(cx) else { return vec![] };
         match ev.kind {
@@ -419,6 +423,24 @@ impl Tool for CropImageTool {
         };
     }
 
+    /// `rect` is `[x, y, width, height]`, or null to put the box back where it starts. `ppi`,
+    /// `reference` and `linked` take the values [`check_options`] takes (the selected image's
+    /// limit on `ppi` is checked by `tool.setOption`, which knows the selection).
+    fn check_option(&self, key: &str, value: &Value) -> Result<(), String> {
+        if matches!(key, "ppi" | "reference" | "linked") {
+            return check_options(&serde_json::Map::from_iter([(key.to_string(), value.clone())]), None);
+        }
+        if key != "rect" {
+            return Err(crate::option_check::unknown(key));
+        }
+        let numbers = value.as_array().filter(|a| a.len() == 4).and_then(|a| a.iter().map(Value::as_f64).collect::<Option<Vec<_>>>());
+        match numbers.as_deref() {
+            _ if value.is_null() => Ok(()),
+            Some([x, y, w, h]) if [x, y, w, h].iter().all(|n| n.is_finite()) && *w >= 0.0 && *h >= 0.0 => Ok(()),
+            _ => Err(format!("`{key}` must be [x, y, width, height]: four finite numbers, width and height not negative")),
+        }
+    }
+
     fn deactivate(&mut self, _cx: &ToolContext) -> Vec<Action> {
         self.reset();
         vec![]
@@ -427,8 +449,8 @@ impl Tool for CropImageTool {
 
 #[cfg(test)]
 mod tests {
+    use craft_geom::Affine;
     use vectorcraft_doc::{ImageObject, Node};
-    use vectorcraft_geom::Affine;
 
     use super::*;
     use crate::testutil::{cx, paint, turned_view};
@@ -635,6 +657,15 @@ mod tests {
         ] {
             assert_eq!(check_options(&values(v.clone()), Some(36.0)), Err(want.to_string()), "{v}");
         }
+        // The tool takes the same values on its own, without an image's limit.
+        let t = CropImageTool::default();
+        for (k, v) in [("ppi", json!(72)), ("ppi", json!(null)), ("reference", json!(0)), ("linked", json!(true)), ("rect", json!(null))] {
+            assert_eq!(t.check_option(k, &v), Ok(()), "{k}: {v}");
+        }
+        assert_eq!(t.check_option("reference", &json!(9)), Err("`reference` must be a whole number from 0 to 8, not 9".into()));
+        assert_eq!(t.check_option("linked", &json!(1)), Err("`linked` must be true or false, not 1".into()));
+        assert_eq!(t.check_option("ppi", &json!(2401)), Err("`ppi` must be a number from 1 to 2400 or null, not 2401".into()));
+        assert_eq!(t.check_option("size", &json!(1)), Err("unknown option `size`".into()));
     }
 
     /// An image's own resolution, and the most it can be cropped to.

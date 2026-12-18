@@ -38,11 +38,12 @@ pub enum Palette {
     #[serde(alias = "Limited")]
     Limited,
     /// As many colours as the image's tones need, up to [`FULL_TONE_MAX`] (photos, gradients):
-    /// `color_detail` sets how close two colours may be and stay apart.
+    /// `color_detail` sets how close two colours may be and stay apart. Before merging colors that
+    /// look alike, it splits to at least one color per step of `color_detail` where the image has that many.
     #[serde(alias = "Full Tone")]
     FullTone,
     /// Flat art (a few colours cover nearly all of it) traces with exactly those colours, anything
-    /// else as Full Tone.
+    /// else with as many as its tones need, without Full Tone's least count and merging close RGB colors.
     #[serde(alias = "Automatic")]
     Automatic,
     /// The most used colours of a swatch library ([`TraceParams::swatches`]), at most `colors` of
@@ -172,7 +173,9 @@ impl Default for TraceParams {
 
 impl TraceParams {
     /// How outlines are fitted: Paths sets how closely the curves follow the edge (0.08 px at 100,
-    /// 0.33 px at 50, 0.78 px at 0), Corners the turn that makes a corner (35° at 100, 90° at 0).
+    /// 0.33 px at 50, 0.78 px at 0) and, in Black and White below 100, how long the bumps along an
+    /// edge are that are smoothed away (longer on a larger image), Corners the turn that makes a
+    /// corner (35° at 100, 90° at 0).
     /// Straight edges are always lines; Snap Curves To Lines also straightens slightly curved ones,
     /// makes parts of circles true arcs, and makes lines within 2.5° of level or upright exactly so.
     pub(crate) fn outline_style(&self) -> logo::Style {
@@ -190,6 +193,7 @@ impl TraceParams {
             restore: Some(logo::RestoreParams::default()),
             check_step: 0.15,
             upright: snap,
+            loose: if self.mode == Mode::BlackAndWhite { 1.0 - unit(self.paths, 0.5) } else { 0.0 },
             ..logo::Style::default()
         }
     }
@@ -243,7 +247,10 @@ pub fn preset(name: &str) -> Option<TraceParams> {
         // many as its tones need where it is not.
         // (Color detail 85: a colour on a hundredth of the picture is still one of its colours.)
         "auto color" => TraceParams { palette: Palette::Automatic, color_detail: 85.0, ..color(6, 65.0, 60.0, 16, Method::Abutting) },
-        "high fidelity photo" => color(64, 50.0, 50.0, 5, Method::Overlapping),
+        // A photo's tones: as many colors as they need (Full Tone), split until no color spans more
+        // than about 21 levels of a channel and into at least 85 (Color detail 85) before colors that
+        // look alike merge, as abutting shapes. VectorCraft's own values.
+        "high fidelity photo" => TraceParams { palette: Palette::FullTone, color_detail: 85.0, ..color(64, 50.0, 50.0, 5, Method::Abutting) },
         "low fidelity photo" => color(20, 50.0, 50.0, 10, Method::Overlapping),
         "3 colors" => color(3, 50.0, 50.0, 15, Method::Abutting),
         "6 colors" => color(6, 50.0, 50.0, 8, Method::Abutting),

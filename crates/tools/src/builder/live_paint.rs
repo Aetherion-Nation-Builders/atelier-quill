@@ -1,15 +1,15 @@
 use super::cache::RegionCache;
 use super::lookup::{
-    connected_edges, connected_edges_through, edges, face_at, faces, flood_faces, is_live_paint, leaf_shapes, live_paint_at, live_paint_at_where,
-    lp_stroke_paint, node_outline, visible_edge_near, visible_face_at,
+    connected_edges, connected_edges_through, edges, face_at, faces, flood_faces, is_live_paint, leaf_shapes, live_paint_at_where, lp_stroke_paint,
+    node_outline, visible_edge_near_where, visible_edges_along, visible_face_at,
 };
 use super::map::{BuilderMap, HIGHLIGHT_RED, sorted_roots};
 use super::{
     Action, Arc, BezPath, CLICK_TOL_PX, Cursor, Document, EDGE_NAME, FACE_NAME, FillRule, Mods, Node, NodeId, Overlay, Point, PointerEvent,
     PointerKind, Rect, Tool, ToolContext, ToolKey, Value, color_swatches, json, json_ids, path_contains, pick_swatch, plain, swatch_chips,
 };
+use craft_pathops as po;
 use vectorcraft_color::Paint;
-use vectorcraft_pathops as po;
 
 // ---------- Live Paint Bucket ----------
 
@@ -27,15 +27,23 @@ pub(super) enum LpHover {
 }
 
 /// The Live Paint group and part the Live Paint tools hover and click at `p`. Inside a visible face
-/// of a visible Live Paint group ([`live_paint_at`]) it is that group with its visible face under
+/// of a visible Live Paint group ([`live_paint_at_where`]) it is that group with its visible face under
 /// `p`, or with `edge` its visible edge nearest `p` within `tol` (None when there is none). Outside
 /// every visible face, with `edge`, it is the visible edge nearest `p` within `tol` among the
 /// visible Live Paint groups (the front-most group's on a tie). None when no group is found. Only
 /// the groups for which `takes` is true are looked at: [`lp_visible`] for the Live Paint Bucket and
-/// [`lp_selectable`] for Live Paint Selection.
-fn lp_part_at<'a>(doc: &'a Document, p: Point, tol: f64, edge: bool, takes: &dyn Fn(NodeId) -> bool) -> Option<(NodeId, Option<&'a Arc<Node>>)> {
+/// [`lp_selectable`] for Live Paint Selection. Only edges accepted by `part_takes` participate
+/// in nearest-edge selection.
+fn lp_part_at<'a>(
+    doc: &'a Document,
+    p: Point,
+    tol: f64,
+    edge: bool,
+    takes: &dyn Fn(NodeId) -> bool,
+    part_takes: &dyn Fn(NodeId) -> bool,
+) -> Option<(NodeId, Option<&'a Arc<Node>>)> {
     if let Some(g) = live_paint_at_where(doc, p, takes).and_then(|id| doc.node(id)) {
-        return Some((g.id, if edge { visible_edge_near(g, p, tol) } else { visible_face_at(g, p) }));
+        return Some((g.id, if edge { visible_edge_near_where(g, p, tol, part_takes) } else { visible_face_at(g, p) }));
     }
     if !edge {
         return None;
@@ -43,7 +51,7 @@ fn lp_part_at<'a>(doc: &'a Document, p: Point, tol: f64, edge: bool, takes: &dyn
     let mut best: Option<(f64, NodeId, &Arc<Node>)> = None;
     doc.walk(|n| {
         if is_live_paint(n)
-            && let Some(e) = visible_edge_near(n, p, tol)
+            && let Some(e) = visible_edge_near_where(n, p, tol, part_takes)
             && let Some((.., d)) = e.path_data().and_then(|pd| pd.nearest(p))
             && best.is_none_or(|b| d <= b.0)
             && takes(n.id)
@@ -59,13 +67,14 @@ fn lp_part_at<'a>(doc: &'a Document, p: Point, tol: f64, edge: bool, takes: &dyn
 /// front-most such group's visible face under `p`, and with `edge` the edge is that group's visible
 /// edge nearest `p` within `tol`. Outside every visible face there is no face, and with `edge` the
 /// edge is the visible edge nearest `p` within `tol` among the groups (the front-most group's on a
-/// tie).
+/// tie). Only edges accepted by `part_takes` participate in nearest-edge selection.
 fn lp_face_and_edge<'a>(
     doc: &'a Document,
     p: Point,
     tol: f64,
     edge: bool,
     takes: &dyn Fn(NodeId) -> bool,
+    part_takes: &dyn Fn(NodeId) -> bool,
 ) -> (Option<&'a Arc<Node>>, Option<&'a Arc<Node>>) {
     let mut in_face: Option<(&Arc<Node>, Option<&Arc<Node>>)> = None;
     let mut best: Option<(f64, &Arc<Node>)> = None;
@@ -73,7 +82,7 @@ fn lp_face_and_edge<'a>(
         if !is_live_paint(n) || !takes(n.id) {
             return;
         }
-        let near = if edge { visible_edge_near(n, p, tol) } else { None };
+        let near = if edge { visible_edge_near_where(n, p, tol, part_takes) } else { None };
         if let Some(f) = visible_face_at(n, p) {
             in_face = Some((f, near));
         }
@@ -91,9 +100,25 @@ fn lp_face_and_edge<'a>(
 }
 
 /// Whether the Live Paint Bucket takes Live Paint group `id`: it is visible, with every layer and
-/// group around it.
+/// group around it, and in isolation mode it is the isolated object, inside it, or owns the
+/// isolated generated part. The painting commands limit their targets to that isolated part.
 fn lp_visible(cx: &ToolContext, id: NodeId) -> bool {
-    cx.doc.is_visible(id)
+    cx.doc.is_visible(id) && (crate::direct::in_scope(cx.doc, cx.isolation, id) || isolated_part(cx, id).is_some())
+}
+
+/// An isolated generated face or edge remains reachable through its owning group.
+fn isolated_part<'a>(cx: &ToolContext<'a>, group: NodeId) -> Option<&'a Node> {
+    let id = cx.isolation?;
+    if cx.doc.parent_of(id) != Some(group) {
+        return None;
+    }
+    cx.doc.node(id).filter(|n| n.path_data().is_some() && matches!(n.name.as_deref(), Some(FACE_NAME | EDGE_NAME)))
+}
+
+/// The front-most Live Paint group the Live Paint Bucket takes ([`lp_visible`]) with a visible face
+/// under `p`.
+fn bucket_group_at(cx: &ToolContext, p: Point) -> Option<NodeId> {
+    live_paint_at_where(cx.doc, p, |id| lp_visible(cx, id))
 }
 
 /// Whether the Live Paint Selection tool takes Live Paint group `id`: it is editable
@@ -115,7 +140,7 @@ fn lp_sel_all_live(cx: &ToolContext) -> bool {
 /// selection is not only Live Paint groups ([`lp_sel_all_live`]). A large selection's regions are
 /// found on another thread ([`RegionCache::ready`]), and until they are, no region is highlighted.
 fn lp_hover(cx: &ToolContext, cache: Option<&mut RegionCache>, p: Point, edge: bool, takes: &dyn Fn(NodeId) -> bool) -> LpHover {
-    if let Some((_, part)) = lp_part_at(cx.doc, p, cx.tol(4.0), edge, takes) {
+    if let Some((_, part)) = lp_part_at(cx.doc, p, cx.tol(4.0), edge, takes, &|id| crate::in_isolation(cx.doc, cx.isolation, id)) {
         let path = part.and_then(|n| n.path_data()).map(|pd| pd.to_bezpath());
         return path.map(|bp| if edge { LpHover::Edge(bp) } else { LpHover::Part(bp) }).unwrap_or_default();
     }
@@ -173,9 +198,12 @@ enum LpPaint {
 /// With Paint Strokes alone on, a click paints the edge nearest the pointer and
 /// Shift-click fills the face. With both on, a click paints the edge nearest the pointer when one
 /// is within 4 pixels, else it fills the face, and Shift-click fills the face. With both off, a
-/// click paints nothing. With Highlight off, the face or edge under the pointer is not
-/// highlighted. The cursor is a filled bucket where a click fills a face, a brush where it paints
-/// an edge and an empty bucket where it paints nothing; with Alt it is the Eyedropper.
+/// click paints nothing. A drag from where a click paints an edge paints that edge and every edge
+/// of the same group that the drag crosses or touches with the current stroke, as one undo step
+/// (Escape cancels); a drag from where a click fills a face fills only faces. With Highlight off,
+/// the face or edge under the pointer is not highlighted. The cursor is a filled bucket where a
+/// click fills a face, a brush where it paints an edge and an empty bucket where it paints nothing;
+/// with Alt it is the Eyedropper.
 ///
 /// A double-click on a face fills it and the faces reached from it across edges that draw no
 /// stroke (`scope: "connected"`); on an edge it paints the edges joined to it that have its stroke.
@@ -195,16 +223,17 @@ enum LpPaint {
 /// Swatches panel, wrapping around; from a color that is no swatch, Right picks the first swatch
 /// and Left the last. The selected art keeps its paint. With `cursorSwatchPreview` (on), the
 /// active paint shows as a chip above the pointer between the swatches before and after it,
-/// except during a fill drag or with Alt held; a solid color that is no swatch shows alone, and a
+/// except during a fill or stroke drag or with Alt held; a solid color that is no swatch shows alone, and a
 /// paint that is not a solid color shows no chip.
 pub struct LivePaintBucketTool {
     pub(super) cache: RegionCache,
     pub(super) hover: LpHover,
     /// Where the pointer last moved, and the modifiers held there.
     at: Option<(Point, Mods)>,
-    /// The fill command and polyline previewed from the press's snapshot.
-    fill_drag: Option<(Value, Vec<Vec<Point>>)>,
-    /// What a fill drag paints, as it was at its press.
+    /// The command (`livePaint.fill` or `livePaint.strokeEdge`), its params and the polyline of a
+    /// drag, previewed from the press's snapshot.
+    fill_drag: Option<(&'static str, Value, Vec<Vec<Point>>)>,
+    /// What a drag paints, as it was at its press.
     drag_from: LpDragFrom,
     /// The last [`LP_PRESSES`] presses, oldest first: the face or edge each one painted, with its
     /// paint before that press, or None for a press that painted no face or edge.
@@ -234,15 +263,15 @@ struct LpPress {
     /// The other faces or edges the double-click that followed the press reached, each with its
     /// fill or drawn stroke paint before the double-click.
     also: Vec<(NodeId, Paint)>,
-    /// The other faces the press's drag crossed, its release included, each with its fill before
-    /// the press.
+    /// The other faces or edges the press's drag crossed, its release included, each with its fill
+    /// or drawn stroke paint before the press.
     dragged: Vec<(NodeId, Paint)>,
     /// For a press that makes the Live Paint group: what the group is made from, with the path
     /// chunks of the press's drag, its release included.
     dragged_made: Option<Arc<(LpMade, Vec<Vec<Point>>)>>,
 }
 
-/// What a Live Paint Bucket fill drag paints, as it was at the press.
+/// What a Live Paint Bucket fill or stroke drag paints, as it was at the press.
 #[derive(Default)]
 enum LpDragFrom {
     #[default]
@@ -251,6 +280,8 @@ enum LpDragFrom {
     Faces(Vec<Arc<Node>>),
     /// What the group is made from, for a drag that makes the group.
     Made(LpMade),
+    /// The Live Paint group whose edges a stroke drag paints.
+    Edges(Arc<Node>),
 }
 
 /// The faces among `faces` (a Live Paint group's faces, back to front) that a drag along the path
@@ -334,7 +365,7 @@ fn made_leaves(doc: &Document, roots: &[NodeId]) -> LpMade {
 fn made_face_fill(made: &LpMade, p: Point) -> Paint {
     let holds = |l: &Node| {
         node_outline(l).is_some_and(|(path, rule)| {
-            let closed = vectorcraft_geom::PathData::new(path.subpaths.into_iter().filter(|sp| sp.closed && sp.anchors.len() >= 2).collect());
+            let closed = craft_geom::PathData::new(path.subpaths.into_iter().filter(|sp| sp.closed && sp.anchors.len() >= 2).collect());
             !closed.is_empty() && path_contains(&closed, rule, p)
         })
     };
@@ -404,13 +435,15 @@ impl LivePaintBucketTool {
         usize::from(!cx.fill_active)
     }
 
-    fn begin_fill(&mut self, params: Value, p: Point) -> Vec<Action> {
-        self.fill_drag = Some((params.clone(), vec![vec![p]]));
-        vec![Action::Begin("Live Paint Bucket".into()), Action::Preview("livePaint.fill".into(), params)]
+    /// Start a drag pressed at `p` that previews `cmd` with `params` and the drag's path.
+    fn begin_fill(&mut self, cmd: &'static str, params: Value, p: Point) -> Vec<Action> {
+        self.fill_drag = Some((cmd, params.clone(), vec![vec![p]]));
+        vec![Action::Begin("Live Paint Bucket".into()), Action::Preview(cmd.into(), params)]
     }
 
     fn drag_fill(&mut self, p: Point) -> Vec<Action> {
-        let Some((params, chunks)) = &mut self.fill_drag else { return vec![] };
+        let Some((cmd, params, chunks)) = &mut self.fill_drag else { return vec![] };
+        let cmd = *cmd;
         let Some(points) = chunks.last_mut() else { return vec![] };
         let Some(&last) = points.last() else { return vec![] };
         if last == p {
@@ -431,7 +464,7 @@ impl LivePaintBucketTool {
         if !continuation.is_empty() {
             params["continuation"] = Value::Array(continuation);
         }
-        vec![Action::Preview("livePaint.fill".into(), params)]
+        vec![Action::Preview(cmd.into(), params)]
     }
 
     /// What a click paints, Shift held or not. Shift switches Paint Fills alone to Paint Strokes
@@ -459,13 +492,13 @@ impl LivePaintBucketTool {
         self.note_press(Some(LpPress { part: Some(n.id), at, before, also: vec![], dragged: vec![], dragged_made: None }));
     }
 
-    /// End the fill drag, noting on the last press the other faces its drag crossed, with their
-    /// fills before the press (for a press that makes the group, what the group is made from and
-    /// the drag, for [`Self::before`] to look the faces up in the group made). → whether a fill
-    /// drag was on.
+    /// End the drag, noting on the last press the other faces or edges its drag crossed, with their
+    /// fills or drawn stroke paints before the press (for a press that makes the group, what the
+    /// group is made from and the drag, for [`Self::before`] to look the faces up in the group
+    /// made). → whether a drag was on.
     fn end_fill(&mut self) -> bool {
         let from = std::mem::take(&mut self.drag_from);
-        let Some((_, chunks)) = self.fill_drag.take() else { return false };
+        let Some((_, _, chunks)) = self.fill_drag.take() else { return false };
         let Some(Some(last)) = self.presses.last_mut() else { return true };
         match from {
             LpDragFrom::None => {}
@@ -474,6 +507,11 @@ impl LivePaintBucketTool {
                 last.dragged = crossed_faces(&faces, &chunks).into_iter().filter(|(id, _)| part != Some(*id)).collect();
             }
             LpDragFrom::Made(made) => last.dragged_made = Some(Arc::new((made, chunks))),
+            LpDragFrom::Edges(group) => {
+                let part = last.part;
+                last.dragged =
+                    visible_edges_along(&group, &chunks).into_iter().filter(|e| part != Some(e.id)).map(|e| (e.id, lp_stroke_paint(e))).collect();
+            }
         }
         true
     }
@@ -499,7 +537,7 @@ impl LivePaintBucketTool {
     /// press of the sequence painted `part` and the last press's drag did not cross it.
     fn before(&self, cx: &ToolContext, part: NodeId, clicks: usize, now: Paint) -> Paint {
         let Some(run) = self.presses.len().checked_sub(clicks).and_then(|from| self.presses.get(from..)) else { return now };
-        let made_part = |at: Point| live_paint_at(cx.doc, at).and_then(|g| visible_face_at(cx.doc.node(g)?, at)).is_some_and(|f| f.id == part);
+        let made_part = |at: Point| bucket_group_at(cx, at).and_then(|g| visible_face_at(cx.doc.node(g)?, at)).is_some_and(|f| f.id == part);
         let on_part = |i: usize, q: &LpPress| q.part == Some(part) || (i == 0 && q.part.is_none() && made_part(q.at));
         let dragged = |q: &LpPress| q.dragged.iter().any(|(id, _)| *id == part);
         // An earlier press of the sequence that painted `part` counts too: a press on the next edge
@@ -517,7 +555,7 @@ impl LivePaintBucketTool {
             // the fill it was made with.
             if i == 0
                 && let Some(drag) = &q.dragged_made
-                && let Some(group) = live_paint_at(cx.doc, q.at).and_then(|g| cx.doc.node(g))
+                && let Some(group) = bucket_group_at(cx, q.at).and_then(|g| cx.doc.node(g))
                 && let Some(face) = faces(group).into_iter().find(|f| f.id == part)
                 && !crossed_faces(std::slice::from_ref(face), &drag.1).is_empty()
             {
@@ -542,29 +580,25 @@ impl LivePaintBucketTool {
         let point = json!([p.x, p.y]);
         let paint = self.paints(mods.shift);
         if matches!(paint, LpPaint::Strokes | LpPaint::Both)
-            && let Some((g, Some(e))) = lp_part_at(cx.doc, p, cx.tol(4.0), true, &|id| lp_visible(cx, id))
+            && let Some((g, Some(e))) =
+                lp_part_at(cx.doc, p, cx.tol(4.0), true, &|id| lp_visible(cx, id), &|id| crate::in_isolation(cx.doc, cx.isolation, id))
+            && crate::direct::in_scope(cx.doc, cx.isolation, e.id)
         {
             let mut v = json!({ "group": g.0, "point": point, "tolerance": cx.tol(4.0), "scope": scope });
             let like = self.before(cx, e.id, clicks, lp_stroke_paint(e));
             if clicks == 2
                 && let Some(group) = cx.doc.node(g)
             {
-                // The other edge of this group either click painted joins as the stroke paint it
-                // had before. A face either click filled is not an edge and does not join.
+                // The other edges of this group either click painted, by its press or its drag, join
+                // as the stroke paint they had before. A face either click filled is not an edge and
+                // does not join. `livePaint.strokeEdge` takes at most 4096 of them.
                 let group_edges: std::collections::HashSet<NodeId> = edges(group).iter().map(|x| x.id).collect();
+                let mut seen = std::collections::HashSet::from([e.id]);
                 let mut through: Vec<NodeId> = vec![];
-                for id in self
-                    .presses
-                    .len()
-                    .checked_sub(2)
-                    .and_then(|i| self.presses.get(i..))
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .filter(|q| q.before == like)
-                    .filter_map(|q| q.part)
-                {
-                    if id != e.id && group_edges.contains(&id) && !through.contains(&id) {
+                for id in self.presses.len().checked_sub(2).and_then(|i| self.presses.get(i..)).into_iter().flatten().flatten().flat_map(|q| {
+                    q.part.filter(|_| q.before == like).into_iter().chain(q.dragged.iter().filter(|(_, before)| *before == like).map(|(id, _)| *id))
+                }) {
+                    if through.len() < 4096 && group_edges.contains(&id) && seen.insert(id) {
                         through.push(id);
                     }
                 }
@@ -581,7 +615,10 @@ impl LivePaintBucketTool {
         if !matches!(paint, LpPaint::Fills | LpPaint::Both) {
             return vec![];
         }
-        let Some((g, f)) = live_paint_at(cx.doc, p).and_then(|g| Some((g, visible_face_at(cx.doc.node(g)?, p)?))) else { return vec![] };
+        let Some((g, f)) = bucket_group_at(cx, p).and_then(|g| Some((g, visible_face_at(cx.doc.node(g)?, p)?))) else { return vec![] };
+        if !crate::direct::in_scope(cx.doc, cx.isolation, f.id) {
+            return vec![];
+        }
         let mut v = json!({ "group": g.0, "point": point, "scope": scope });
         if clicks == 2
             && let Some(group) = cx.doc.node(g)
@@ -617,8 +654,10 @@ impl LivePaintBucketTool {
             LpPaint::Strokes => (false, true),
             LpPaint::Both => (true, true),
         };
-        let (face, edge) = lp_face_and_edge(cx.doc, p, cx.tol(4.0), wants_edge, &|id| lp_visible(cx, id));
-        (wants_face, face, edge)
+        let (face, edge) =
+            lp_face_and_edge(cx.doc, p, cx.tol(4.0), wants_edge, &|id| lp_visible(cx, id), &|id| crate::in_isolation(cx.doc, cx.isolation, id));
+        let in_scope = |n: &&Arc<Node>| crate::direct::in_scope(cx.doc, cx.isolation, n.id);
+        (wants_face, face.filter(in_scope), edge.filter(in_scope))
     }
 
     /// The face or edge a click at `p` paints, Shift held or not. With Paint Strokes alone, a click
@@ -715,22 +754,26 @@ impl Tool for LivePaintBucketTool {
                 let point = json!([p.x, p.y]);
                 let paint = self.paints(ev.mods.shift);
                 if matches!(paint, LpPaint::Strokes | LpPaint::Both)
-                    && let Some((g, Some(e))) = lp_part_at(cx.doc, p, cx.tol(4.0), true, &|id| lp_visible(cx, id))
+                    && let Some((g, Some(e))) =
+                        lp_part_at(cx.doc, p, cx.tol(4.0), true, &|id| lp_visible(cx, id), &|id| crate::in_isolation(cx.doc, cx.isolation, id))
+                    && crate::direct::in_scope(cx.doc, cx.isolation, e.id)
                 {
                     self.note_part(e, true, p);
-                    return vec![Action::Exec("livePaint.strokeEdge".into(), json!({ "group": g.0, "point": point, "tolerance": cx.tol(4.0) }))];
+                    self.drag_from = cx.doc.node(g).map_or(LpDragFrom::None, |n| LpDragFrom::Edges(Arc::new(n.clone())));
+                    return self.begin_fill("livePaint.strokeEdge", json!({ "group": g.0, "point": point, "tolerance": cx.tol(4.0) }), p);
                 }
                 if !matches!(paint, LpPaint::Fills | LpPaint::Both) {
                     self.note_press(None);
                     return vec![];
                 }
-                if let Some(g) = live_paint_at(cx.doc, p) {
+                if let Some(g) = bucket_group_at(cx, p) {
                     match cx.doc.node(g).and_then(|n| visible_face_at(n, p)) {
-                        Some(f) => self.note_part(f, false, p),
+                        Some(f) if crate::direct::in_scope(cx.doc, cx.isolation, f.id) => self.note_part(f, false, p),
+                        Some(_) => return vec![],
                         None => self.note_press(None),
                     }
                     self.drag_from = LpDragFrom::Faces(cx.doc.node(g).map(|n| faces(n).into_iter().cloned().collect()).unwrap_or_default());
-                    return self.begin_fill(json!({ "group": g.0, "point": point }), p);
+                    return self.begin_fill("livePaint.fill", json!({ "group": g.0, "point": point }), p);
                 }
                 if self.cache.at(cx, p).is_some() {
                     let roots = sorted_roots(cx.doc, &cx.selection.objects);
@@ -738,7 +781,7 @@ impl Tool for LivePaintBucketTool {
                     let before = made_face_fill(&made, p);
                     self.note_press(Some(LpPress { part: None, at: p, before, also: vec![], dragged: vec![], dragged_made: None }));
                     self.drag_from = LpDragFrom::Made(made);
-                    return self.begin_fill(json!({ "ids": json_ids(&roots), "point": point }), p);
+                    return self.begin_fill("livePaint.fill", json!({ "ids": json_ids(&roots), "point": point }), p);
                 }
                 self.note_press(None);
                 vec![]
@@ -762,7 +805,7 @@ impl Tool for LivePaintBucketTool {
         self.presses.clear();
     }
 
-    /// Escape during a fill drag cancels it. Left and Right pick the color swatch before or after
+    /// Escape during a fill or stroke drag cancels it. Left and Right pick the color swatch before or after
     /// the active paint, while no drag is on.
     fn key(&mut self, cx: &ToolContext, key: ToolKey, mods: Mods) -> Vec<Action> {
         if key == ToolKey::Escape {
@@ -819,7 +862,7 @@ impl Tool for LivePaintBucketTool {
 
     fn overlays(&self, cx: &ToolContext) -> Vec<Overlay> {
         let mut out = lp_overlays(&self.hover, &self.cache, self.color, self.width as f32, (self.width * LP_BUCKET_EDGE_FRACTION) as f32);
-        // No chips during a fill drag, or while Alt makes the tool sample with the eyedropper.
+        // No chips during a fill or stroke drag, or while Alt makes the tool sample with the eyedropper.
         if self.preview
             && !self.busy()
             && let Some((at, mods)) = self.at
@@ -860,6 +903,10 @@ impl Tool for LivePaintBucketTool {
             _ => return,
         }
         self.hover = LpHover::None;
+    }
+
+    fn check_option(&self, key: &str, v: &Value) -> Result<(), String> {
+        check_live_paint_options(self.id(), &serde_json::Map::from_iter([(key.to_string(), v.clone())]))
     }
 
     fn waiting(&self) -> bool {
@@ -1014,7 +1061,9 @@ impl LivePaintSelectionTool {
     /// selects no face or edge.
     fn pick_at(&self, cx: &ToolContext, p: Point, alt: bool) -> (Option<NodeId>, Cursor) {
         let Some(edge) = self.picks_edge(alt) else { return (None, Cursor::LivePaintSelectOutside) };
-        let hit = lp_part_at(cx.doc, p, cx.tol(4.0), edge, &|id| lp_selectable(cx, id)).and_then(|(_, part)| part).map(|n| n.id);
+        let hit = lp_part_at(cx.doc, p, cx.tol(4.0), edge, &|id| lp_selectable(cx, id), &|id| crate::in_isolation(cx.doc, cx.isolation, id))
+            .and_then(|(_, part)| part)
+            .map(|n| n.id);
         let cursor = match (hit, edge) {
             (None, _) => Cursor::LivePaintSelectOutside,
             (Some(_), true) => Cursor::LivePaintSelectEdge,
@@ -1030,7 +1079,11 @@ impl LivePaintSelectionTool {
     /// with the stroke paint it draws with ([`connected_edges`], [`lp_stroke_paint`]). Empty where a click selects no face or edge.
     fn reach_at(&self, cx: &ToolContext, p: Point, alt: bool) -> Vec<NodeId> {
         let Some(edge) = self.picks_edge(alt) else { return vec![] };
-        let Some((gid, Some(part))) = lp_part_at(cx.doc, p, cx.tol(4.0), edge, &|id| lp_selectable(cx, id)) else { return vec![] };
+        let Some((gid, Some(part))) =
+            lp_part_at(cx.doc, p, cx.tol(4.0), edge, &|id| lp_selectable(cx, id), &|id| crate::in_isolation(cx.doc, cx.isolation, id))
+        else {
+            return vec![];
+        };
         let Some(group) = cx.doc.node(gid) else { return vec![] };
         if edge { connected_edges(group, part.id, &lp_stroke_paint(part)) } else { flood_faces(group, part.id) }
     }
@@ -1042,7 +1095,11 @@ impl LivePaintSelectionTool {
     /// The part under the pointer comes first. Empty where a click selects no face or edge.
     fn same_paint_at(&self, cx: &ToolContext, p: Point, alt: bool) -> Vec<NodeId> {
         let Some(edge) = self.picks_edge(alt) else { return vec![] };
-        let Some((gid, Some(part))) = lp_part_at(cx.doc, p, cx.tol(4.0), edge, &|id| lp_selectable(cx, id)) else { return vec![] };
+        let Some((gid, Some(part))) =
+            lp_part_at(cx.doc, p, cx.tol(4.0), edge, &|id| lp_selectable(cx, id), &|id| crate::in_isolation(cx.doc, cx.isolation, id))
+        else {
+            return vec![];
+        };
         let Some(group) = cx.doc.node(gid) else { return vec![] };
         let others: Vec<NodeId> = if edge {
             let like = lp_stroke_paint(part);
@@ -1070,7 +1127,7 @@ fn lp_parts_in(cx: &ToolContext, r: Rect, faces: bool, edges: bool) -> Vec<NodeI
             let Some(pd) = c.path_data() else { continue };
             let face = faces && c.name.as_deref() == Some(FACE_NAME);
             let edge = edges && c.name.as_deref() == Some(EDGE_NAME);
-            let touched = vectorcraft_geom::hit::intersects_rect(pd, r) || (face && path_contains(pd, FillRule::NonZero, r.center()));
+            let touched = craft_geom::hit::intersects_rect(pd, r) || (face && path_contains(pd, FillRule::NonZero, r.center()));
             if (face || edge) && touched {
                 out.push(c.id);
             }
@@ -1236,6 +1293,10 @@ impl Tool for LivePaintSelectionTool {
         self.drag.is_some()
     }
 
+    fn edits_on_release(&self) -> bool {
+        false
+    }
+
     fn deactivate(&mut self, _cx: &ToolContext) -> Vec<Action> {
         self.drag = None;
         self.recent = [None; 2];
@@ -1284,5 +1345,9 @@ impl Tool for LivePaintSelectionTool {
             _ => return,
         }
         self.hover = LpHover::None;
+    }
+
+    fn check_option(&self, key: &str, v: &Value) -> Result<(), String> {
+        check_live_paint_options(self.id(), &serde_json::Map::from_iter([(key.to_string(), v.clone())]))
     }
 }
