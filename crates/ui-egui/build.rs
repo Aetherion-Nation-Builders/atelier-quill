@@ -42,6 +42,11 @@ fn pack_catalogs() -> Result<(), String> {
     for entry in std::fs::read_dir(&src).map_err(|e| format!("{}: {e}", src.display()))? {
         let path = entry.map_err(|e| format!("{}: {e}", src.display()))?.path();
         if let (Some(code), Some("tsv")) = (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|s| s.to_str())) {
+            // Atelier: `brand.tsv` holds the brand layer's own rows, which `identity` adds to each
+            // catalog as it loads (docs/brand.md); it is not a language.
+            if code == "brand" {
+                continue;
+            }
             codes.push(code.to_string());
         }
     }

@@ -19,7 +19,7 @@ These change only when we decide to stop tracking upstream, in one deliberate pa
 | Place | File |
 |---|---|
 | The constants | `crates/ui-egui/src/identity.rs` (`PRODUCT`, `SHORT`, `SUITE`, `VENDOR`) |
-| Translations, every language | rewritten on load in `crates/ui-egui/src/i18n.rs` (`branded`, through `identity::branded_catalog`), so the upstream `.tsv` catalogs stay untouched; our own strings and their translations are in `crates/ui-egui/src/i18n/brand.tsv` (`cargo xtask i18n-coverage` reads it too) |
+| Translations, every language | rewritten on load in `crates/ui-egui/src/i18n.rs` (`branded`, through `identity::branded_catalog`), so the upstream `.tsv` catalogs stay untouched; our own strings and their translations are in `crates/ui-egui/src/i18n/brand.tsv` (`cargo xtask i18n-coverage` reads it too; `crates/ui-egui/build.rs` leaves it out of the language catalogs it packs) |
 | English UI strings | literal `"Atelier Quill"` in `crates/ui-egui/src` and `apps/` (the catalogs' keys are rewritten to match) |
 | Window, Dock and About name | `crates/ui-egui/src/os_window.rs` `APP_NAME`, `NIGHTLY_APP_NAME` |
 | macOS app menu | `crates/ui-egui/src/menus/model.rs` `APP_NAME` |
