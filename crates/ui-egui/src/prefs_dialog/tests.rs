@@ -1575,7 +1575,7 @@ fn import_preferences_of_a_bad_file_changes_nothing() {
     open(&mut a, Some("General"));
     set_field(&mut a, "keyboardIncrement", json!(9)).unwrap();
     let err = a.run("prefs.import", json!({"path": path})).unwrap_err();
-    assert!(err.contains("newer version of Atelier Quill"), "{err}");
+    assert!(err.contains("newer version of VectorCraft"), "{err}");
     assert_eq!(a.session.prefs.to_json(), before);
     assert!(same(&field(&a, "keyboardIncrement"), &json!(9)), "the window keeps its edits");
     let _ = std::fs::remove_dir_all(&dir);
