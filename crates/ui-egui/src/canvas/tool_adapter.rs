@@ -201,11 +201,13 @@ impl<'a> SessionTool<'a> {
     }
 
     /// Removes the first barrier for the delivered event, wherever it waits: the host delivers a pass's pointer events
-    /// before its keys. When that barrier led the queue, feeds keys up to the next barrier.
+    /// before its keys. When that barrier led the queue, feeds keys up to the next barrier. The event cancels the pastes
+    /// still being read.
     fn value_delivered(&mut self, barrier: super::value_box::ValueKey) {
         let typed = {
             let mut app = self.app();
-            let Some(at) = app.canvas.value_keys.iter().position(|key| key == &barrier) else { return };
+            super::value_box::cancel_pastes(&mut app);
+            let Some(at) = app.canvas.value_keys.iter().position(|key| key.matches_barrier(&barrier)) else { return };
             app.canvas.value_keys.remove(at);
             if at != 0 {
                 return;
@@ -1054,7 +1056,8 @@ pub(super) fn run(app: &mut VectorcraftApp, ui: &mut Ui, pass: &ToolPass) -> (To
     let mut view = response.view.or(pass.view).or_else(|| pass.space.map(|s| s.view));
     let mut scrolled = false;
     if let (Some(v), Some(step)) = (view.as_mut(), response.scroll)
-        && Autoscroll::scroll_in(v, step, super::document_bounds(app.content_bounds())).is_some()
+        && Autoscroll::scroll_in(v, step, super::infinite_bounds(app.canvas_of(None)).unwrap_or_else(|| super::document_bounds(app.content_bounds())))
+            .is_some()
     {
         ui.ctx().request_repaint();
         // The body takes the reply's view as the one the canvas showed.

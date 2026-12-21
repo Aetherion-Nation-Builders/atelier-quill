@@ -44,7 +44,8 @@ pub enum EnvelopeKind {
         path: PathData,
         /// The anchors (indices into the outline, the path's largest subpath, in its own order)
         /// at the top left, top right, bottom right and bottom left corners, as a saved file gives
-        /// them. `None`: the corners are found from the outline.
+        /// them or as the first edit of the outline found them. `None`: the corners are found from
+        /// the outline.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         corners: Option<[u32; 4]>,
     },
@@ -196,6 +197,11 @@ static TYPE_INK: std::sync::OnceLock<(TypeInk, crate::hit::LiveInputs)> = std::s
 pub fn set_type_ink(f: TypeInk, inputs: crate::hit::LiveInputs) {
     // Already set: the same measure, registered by another session, an import or a renderer.
     let _ = TYPE_INK.set((f, inputs));
+}
+
+/// The number registered with [`set_type_ink`] now, `None` while nothing is registered.
+pub(crate) fn type_ink_inputs() -> Option<u64> {
+    TYPE_INK.get().map(|(_, inputs)| inputs())
 }
 
 /// How many entries each table of [`TypeInks`] holds before it is emptied.
@@ -633,7 +639,8 @@ pub fn envelope_of(doc: &crate::Document, id: NodeId) -> Option<&Node> {
 
 /// What a selected envelope shows on the canvas: its mesh lines (a warp's surface on its
 /// [`warp_grid`], a mesh envelope's own grid) or its top object's outline, and for a warp or mesh
-/// envelope the grid to edit (its points and handles; none while its contents are edited).
+/// envelope the grid to edit (its points and handles; none while its contents are edited). A top
+/// object's outline is edited by its own anchors ([`super::envelope_outline`]).
 pub fn envelope_overlay(n: &Node) -> Option<(PathData, Option<GradientMesh>)> {
     let NodeKind::Envelope { kind, editing, .. } = &n.kind else { return None };
     let points = |grid: GradientMesh| (!*editing).then_some(grid);

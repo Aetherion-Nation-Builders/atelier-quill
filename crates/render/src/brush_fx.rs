@@ -175,8 +175,14 @@ impl BrushCache {
 /// instances measured by their art from `symbols`, with the brushed strokes in that art. A path
 /// whose live-effect plug-ins paint their pieces leaves that room past each piece
 /// ([`crate::fx::painted_cull_bounds`]). A group or layer leaves that room past each of its
-/// members, as the renderer measures a group by its members (`Renderer::bounds_of`).
+/// members, as the renderer measures a group by its members (`Renderer::bounds_of`). Hidden art is
+/// measured as [`crate::fx::measuring_left_out`] measures it.
 pub(crate) fn cull_bounds(symbols: &SymbolBoxes, n: &Node) -> Option<Rect> {
+    crate::fx::measuring_left_out(n, || measured_cull_bounds(symbols, n))
+}
+
+/// [`cull_bounds`] of `n`, measured as its visibility asks.
+fn measured_cull_bounds(symbols: &SymbolBoxes, n: &Node) -> Option<Rect> {
     // In Outline view an object is drawn, so measured, without its effects.
     let plain = {
         let _mode = crate::placed_document::enter_layer(n);
@@ -205,13 +211,15 @@ pub(crate) fn path_cull_bounds(symbols: &SymbolBoxes, n: &Node, visual: impl FnO
 /// of symbol instance `n`: `16 × w + 8`, where `w` is the widest stroke (at least 1) of `n` when it
 /// has a visible brushed stroke with a paint and of the objects in that art that have one
 /// ([`SymbolBoxes::brush_width`]) or the pieces live-effect plug-ins paint for them
-/// ([`crate::fx::painted_brush_width`]), and 0 when neither has one. The room for `n`'s own strokes
+/// ([`crate::fx::painted_brush_width`]), and 0 when neither has one. An instance that scales the
+/// strokes in its art ([`Node::art_stroke_scale`]) scales that width too. The room for `n`'s own strokes
 /// is [`vectorcraft_brush::reach`], which the exports leave too.
 pub(crate) fn pad(symbols: &SymbolBoxes, n: &Node) -> f64 {
     let own = vectorcraft_brush::reach(n);
     let art = match &n.kind {
         NodeKind::SymbolInstance { symbol, .. } => {
-            symbols.brush_width(symbol).into_iter().chain(crate::fx::painted_brush_width(symbols, symbol)).reduce(f64::max).map(|w| w.max(1.0))
+            let widths = symbols.brush_width(symbol).into_iter().chain(crate::fx::painted_brush_width(symbols, symbol));
+            widths.reduce(f64::max).map(|w| (w * n.art_stroke_scale()).max(1.0))
         }
         _ => None,
     };
