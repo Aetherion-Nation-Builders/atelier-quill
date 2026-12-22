@@ -236,7 +236,7 @@ pub(in crate::import) struct Linked {
 }
 
 /// `s` with `%XX` escapes decoded (an href is a URL).
-fn percent_decoded(s: &str) -> String {
+pub(crate) fn percent_decoded(s: &str) -> String {
     if !s.contains('%') {
         return s.to_string();
     }
@@ -478,11 +478,11 @@ impl Files {
         // reads it ([`Files::svg_tree`]), which then refuses one past the limits, within what the
         // linked SVG files measured before it left: past it, its links aren't read, and the
         // selector tests it made still count.
-        let (result, tests) = budget::check_spending(&xml, budget::Cost::LIMITS.less(reading.measured), left);
+        let (result, tests) = budget::check_spending(&xml, budget::Cost::limits().less(reading.measured), left);
         match result {
             Ok(cost) => reading.measured = reading.measured.add(cost),
             Err(e) => {
-                reading.measured.tests = reading.measured.tests.saturating_add(tests);
+                reading.measured = reading.measured.add(tests);
                 reading.placed |= matches!(e, SvgError::TooDeep(_));
                 return Outcome::shown(Source::Svg(svg));
             }
@@ -593,13 +593,13 @@ impl Files {
     }
 
     /// What usvg makes of the SVG holding the images ([`budget::check`]): its images make at most
-    /// what is left of [`budget::Cost::LIMITS`].
+    /// what is left of [`budget::Cost::limits()`].
     pub(in crate::import) fn spent_by_svg(&self, spent: budget::Cost) {
         self.set_spent(spent);
     }
 
     fn spent(&self) -> budget::Cost {
-        self.spent.lock().map(|s| *s).unwrap_or(budget::Cost::LIMITS)
+        self.spent.lock().map(|s| *s).unwrap_or(budget::Cost::limits())
     }
 
     fn set_spent(&self, spent: budget::Cost) {
@@ -803,11 +803,14 @@ impl Files {
         }
         let xml = super::parse(text).ok()?;
         // What usvg would make of it, measured as the SVG holding it is (`import`), before the
-        // style cascade of `depth::height`; its elements, copied styles and selector tests count
-        // with theirs while usvg reads it, and only when it decodes. Too deep, it is left out;
-        // past the other limits, the whole SVG is refused.
+        // style cascade of `depth::height`. Its elements and copied styles count while usvg reads
+        // it and stay counted when it decodes. An image that is too deep is left out. An image
+        // past the other limits causes the whole SVG to be refused. Selector tests count whether
+        // or not the image is shown.
         let spent = self.spent();
-        let cost = match budget::check(&xml, budget::Cost::LIMITS.less(spent), left) {
+        let (result, tests) = budget::check_spending(&xml, budget::Cost::limits().less(spent), left);
+        self.set_spent(spent.add(tests));
+        let cost = match result {
             Ok(cost) => cost,
             Err(SvgError::TooDeep(_)) => return leave_out(&self.too_deep, true),
             Err(e) => {
@@ -848,8 +851,9 @@ impl Files {
         }
         self.depth.store(used, Ordering::Relaxed);
         let Ok(tree) = tree else {
-            // Left out: neither it nor the images inside it count.
-            self.set_spent(spent);
+            // Restore the element and copied-style counts and keep the selector tests of this
+            // image and the images inside it.
+            self.set_spent(budget::Cost { elements: spent.elements, bytes: spent.bytes, ..self.spent() });
             return None;
         };
         self.note_text(text);
@@ -939,25 +943,17 @@ fn png_takes_icc(img: &image::DynamicImage, icc: &[u8]) -> bool {
 /// can read (a TIFF's read by [`vectorcraft_doc::cmyk::tiff_icc_profile`]); `None` when they
 /// can't be.
 fn decoded(bytes: &[u8], format: image::ImageFormat) -> Option<(image::DynamicImage, Option<Vec<u8>>)> {
-    use image::ImageDecoder as _;
     let max = vectorcraft_doc::MAX_RASTER_ALLOC;
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
-    if reader.format().is_none() {
-        reader.set_format(format);
-    }
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(max);
-    reader.limits(limits);
-    let tiff = reader.format() == Some(image::ImageFormat::Tiff);
-    let mut decoder = reader.into_decoder().ok()?;
-    let (w, h) = decoder.dimensions();
-    if decoder.total_bytes() > max || u64::from(w) * u64::from(h) * 4 > max {
+    let kind = craft_image_codecs::detect(bytes).or_else(|| format.extensions_str().iter().find_map(|e| craft_image_codecs::from_extension(e)))?;
+    let (w, h, per_pixel) = vectorcraft_doc::decode::decoded_layout(bytes, kind)?;
+    let pixels = u64::from(w) * u64::from(h);
+    if pixels.saturating_mul(per_pixel) > max || pixels * 4 > max {
         return None;
     }
-    // The image decoder reads a TIFF's tags within the size of its pixels, so a small TIFF's
-    // profile is read by the TIFF decoder itself.
-    let icc = if tiff { vectorcraft_doc::cmyk::tiff_icc_profile(bytes) } else { decoder.icc_profile().ok().flatten() };
-    Some((image::DynamicImage::from_decoder(decoder).ok()?, icc))
+    let (img, icc) = vectorcraft_doc::decode::decode_image(kind, bytes, max).ok()?;
+    // A TIFF's profile is read by the TIFF reader, as before.
+    let icc = if kind == craft_image_codecs::Format::Tiff { vectorcraft_doc::cmyk::tiff_icc_profile(bytes) } else { icc };
+    Some((img, icc))
 }
 
 /// The pixels of TIFF `bytes`, as stored, read as Open and Place read them: a TIFF with extra
@@ -1131,6 +1127,35 @@ mod tests {
         assert_eq!(read(1, MAX_ELEMENT_DEPTH - 2), (true, 0));
         assert_eq!(read(2, MAX_ELEMENT_DEPTH - 2), (false, 1));
         assert_eq!(read(MAX_ELEMENT_DEPTH, 0), (false, 1));
+    }
+
+    /// The selector tests made measuring an SVG image count toward the limits when the image is
+    /// left out as too deep, as they do when it is shown.
+    #[test]
+    fn selector_tests_of_svg_images_left_out_still_count() {
+        let paths = "<path class='a' d='M0 0h1'/>".repeat(20);
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg"><use href="#u2"/><use id="u2" href="#u1"/><use id="u1" href="#p"/><style>.a{{fill:red}}</style><path id="p" d="M0 0h1"/>{paths}</svg>"##
+        );
+        let files = Files::default();
+        // Three levels left: the XML is two deep, the `<use>` copies four.
+        let resolver = files.resolver(MAX_ELEMENT_DEPTH - 3);
+        let kind = (resolver.resolve_data)("image/svg+xml", Arc::new(svg.into_bytes()), &usvg::Options::default());
+        assert!(kind.is_none() && files.left_out().len() == 1, "{:?}", files.left_out());
+        assert!(files.spent().rule_tests >= 20, "{:?}", files.spent());
+    }
+
+    /// An SVG image that usvg rejects still counts its selector tests.
+    #[test]
+    fn selector_tests_of_svg_images_usvg_rejects_still_count() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="0" height="2"><style>svg > path{fill:red}</style><path d="M0 0h1"/></svg>"#;
+        let files = Files::default();
+        let resolver = files.resolver(1);
+        let kind = (resolver.resolve_data)("image/svg+xml", Arc::new(svg.as_bytes().to_vec()), &usvg::Options::default());
+        assert!(kind.is_none());
+        let spent = files.spent();
+        assert_eq!((spent.elements, spent.bytes), (0, 0));
+        assert!(spent.tests > 0 && spent.rule_tests > 0, "{spent:?}");
     }
 
     /// An SVG image with a `feConvolveMatrix` order usvg's multiply overflows is left out before
@@ -1506,5 +1531,46 @@ mod tests {
                 MAX_NESTED_SVG_TEXT >> 20
             )]
         );
+    }
+
+    /// SVG import's pixels through craft-image-codecs (#778) are those the image crate decoded:
+    /// the same layout and samples for PNG, GIF, WebP, TIFF and BMP at each depth the image
+    /// crate writes, and JPEG samples within two steps.
+    #[test]
+    fn decoded_pixels_are_those_the_image_crate_read() {
+        use image::{DynamicImage as D, ImageFormat as F};
+        let rgba =
+            image::RgbaImage::from_fn(9, 5, |x, y| image::Rgba([(x * 29) as u8, (y * 47) as u8, ((x + 2 * y) * 9) as u8, 255 - (x * y * 6) as u8]));
+        let deep = image::ImageBuffer::<image::Rgba<u16>, _>::from_fn(9, 5, |x, y| {
+            image::Rgba([(x * 7_001) as u16, (y * 12_007) as u16, 5, 65_535 - (x * y) as u16])
+        });
+        let images = [
+            D::ImageRgba8(rgba.clone()),
+            D::ImageRgb8(D::ImageRgba8(rgba.clone()).to_rgb8()),
+            D::ImageLuma8(D::ImageRgba8(rgba.clone()).to_luma8()),
+            D::ImageLumaA8(D::ImageRgba8(rgba).to_luma_alpha8()),
+            D::ImageRgba16(deep.clone()),
+            D::ImageLuma16(D::ImageRgba16(deep).to_luma16()),
+        ];
+        let mut checked = 0;
+        for img in &images {
+            for f in [F::Png, F::Gif, F::WebP, F::Tiff, F::Bmp, F::Jpeg] {
+                let mut bytes = Vec::new();
+                if img.write_to(&mut std::io::Cursor::new(&mut bytes), f).is_err() {
+                    continue;
+                }
+                let what = format!("{f:?} {:?}", img.color());
+                let want = image::load_from_memory_with_format(&bytes, f).unwrap();
+                let (got, _) = super::decoded(&bytes, f).unwrap_or_else(|| panic!("{what}"));
+                let tolerance = if f == F::Jpeg { 2 * 257 } else { 0 };
+                if f != F::Jpeg {
+                    assert_eq!(got.color(), want.color(), "{what}");
+                }
+                let worst = got.to_rgba16().as_raw().iter().zip(want.to_rgba16().as_raw()).map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(worst.is_some_and(|w| w <= tolerance), "{what}: {worst:?}");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 20, "{checked}");
     }
 }

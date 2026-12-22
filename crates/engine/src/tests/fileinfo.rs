@@ -499,7 +499,26 @@ fn png_exports_carry_text_chunks() {
     assert_eq!(get("Keywords"), Some("fair, Poster, print"));
     assert_eq!(get("Copyright"), Some("(c) 2026 Ada"));
     assert!(get("Creation Time").is_some_and(|t| t.ends_with('Z')));
-    assert!(image::load_from_memory(&png).is_ok(), "still a valid PNG");
+    assert!(
+        craft_image_codecs::decode(&png)
+            .map(|__cimg| {
+                let (__w, __h) = __cimg.dimensions();
+                match (__cimg.layout(), __cimg.sample_type()) {
+                    (craft_image_codecs::ChannelLayout::Gray, craft_image_codecs::SampleType::U8) => {
+                        image::DynamicImage::ImageLuma8(image::GrayImage::from_raw(__w, __h, __cimg.into_data()).unwrap())
+                    }
+                    (craft_image_codecs::ChannelLayout::GrayA, craft_image_codecs::SampleType::U8) => {
+                        image::DynamicImage::ImageLumaA8(image::GrayAlphaImage::from_raw(__w, __h, __cimg.into_data()).unwrap())
+                    }
+                    (craft_image_codecs::ChannelLayout::Rgb, craft_image_codecs::SampleType::U8) => {
+                        image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(__w, __h, __cimg.into_data()).unwrap())
+                    }
+                    _ => image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(__w, __h, __cimg.to_rgba8()).unwrap()),
+                }
+            })
+            .is_ok(),
+        "still a valid PNG"
+    );
 }
 
 #[test]
@@ -689,12 +708,17 @@ fn metadata_template_errors() {
     assert!(e.to_string().contains("larger than 8 MB"), "{e}");
     let e = s.execute("file.info.applyTemplate", &json!({"data": " ".repeat(vectorcraft_pdf::MAX_TEMPLATE_BYTES + 1), "mode": "keep"})).unwrap_err();
     assert!(e.to_string().contains("larger than 8 MB"), "{e}");
+    let encoded = "A".repeat(vectorcraft_pdf::MAX_TEMPLATE_BYTES.div_ceil(3) * 4 + 1);
+    let e = s.execute("file.info.applyTemplate", &json!({"dataBase64": encoded, "mode": "keep"})).unwrap_err();
+    assert!(e.to_string().contains("larger than 8 MB"), "{e}");
     for bad in [
         json!({"data": xmp, "mode": "merge"}),
         json!({"data": xmp}),
         json!({"data": xmp, "mode": 3}),
         json!({"mode": "keep"}),
         json!({"data": xmp, "path": not_xmp.to_str().unwrap(), "mode": "keep"}),
+        json!({"data": xmp, "dataBase64": "SGVsbG8=", "mode": "keep"}),
+        json!({"dataBase64": "!", "mode": "keep"}),
         json!({"path": dir.join("missing.xmp").to_str().unwrap(), "mode": "keep"}),
         json!({"path": not_xmp.to_str().unwrap(), "mode": "keep"}),
         json!({"path": big.to_str().unwrap(), "mode": "keep"}),

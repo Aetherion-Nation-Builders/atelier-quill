@@ -2,11 +2,12 @@
 //! its leading, baseline shift, scaling and kerning, and a renderer with the same font draws the
 //! export where the canvas draws the text.
 
+use craft_svg::tree::usvg;
 use std::sync::Arc;
 
+use craft_geom::{Affine, BezPath, PathData, Point, Rect, shapes};
 use vectorcraft_color::{Color, Paint};
 use vectorcraft_doc::{CharStyle, Document, Justify, Node, NodeKind, TextKind, TextObject, TextRun};
-use vectorcraft_geom::{Affine, BezPath, PathData, Point, Rect, shapes};
 use vectorcraft_svg::{ExportOptions, export};
 use vectorcraft_testkit::raster::{assert_similar, render_artboard};
 
@@ -35,6 +36,64 @@ fn area_doc_justified(runs: Vec<TextRun>, w: f64, justify: Justify, j: vectorcra
 
 fn run(text: &str, st: CharStyle) -> TextRun {
     TextRun { text: text.into(), style: st, inline: None }
+}
+
+#[test]
+fn run_decorations_do_not_spread_to_other_runs_after_empty_runs() {
+    assert_run_decorations(false);
+}
+
+#[test]
+fn path_run_decorations_do_not_spread_to_other_runs_after_empty_runs() {
+    assert_run_decorations(true);
+}
+
+fn assert_run_decorations(on_path: bool) {
+    for fewer_tspans in [false, true] {
+        for leading_empty in [false, true] {
+            for (first, second) in [
+                ((true, false), (false, false)),
+                ((false, true), (false, false)),
+                ((true, true), (true, false)),
+                ((false, false), (true, true)),
+                ((true, true), (true, true)),
+                ((false, false), (false, false)),
+            ] {
+                let decorated = |(underline, strikethrough)| CharStyle { underline, strikethrough, ..style(12.0) };
+                let mut t = TextObject::point(Point::new(20.0, 50.0), "", style(12.0));
+                t.runs.clear();
+                if leading_empty {
+                    t.runs.push(run("", style(12.0)));
+                }
+                t.runs.extend([run("Alpha", decorated(first)), run("Beta", decorated(second))]);
+                if on_path {
+                    let mut path = BezPath::new();
+                    path.move_to((20.0, 50.0));
+                    path.line_to((280.0, 50.0));
+                    t.kind = TextKind::OnPath { path: PathData::from_bezpath(&path), start: 0.0, end: None };
+                }
+                let mut d = Document::new(300.0, 200.0);
+                let n = Node::new(d.alloc_id(), NodeKind::Text(Box::new(t)));
+                d.insert(Some(d.layers[0].id), 0, n).unwrap();
+                let svg = export(&d, &ExportOptions { fewer_tspans, ..Default::default() });
+                let xml = usvg::roxmltree::Document::parse(&svg).unwrap();
+                for (content, (underline, strike)) in [("A", first), ("B", second)] {
+                    let text = xml
+                        .descendants()
+                        .find(|n| n.is_text() && n.text().is_some_and(|text| text.contains(content)))
+                        .unwrap_or_else(|| panic!("written live run containing {content}: {svg}"));
+                    // SVG decorations from any ancestor keep applying even when a descendant
+                    // sets text-decoration="none". Check the effective decoration of each run.
+                    for (token, expected) in [("underline", underline), ("line-through", strike)] {
+                        let present = text
+                            .ancestors()
+                            .any(|n| n.attribute("text-decoration").is_some_and(|value| value.split_whitespace().any(|part| part == token)));
+                        assert_eq!(present, expected, "{content} {token}, path={on_path}, fewer={fewer_tspans}, empty={leading_empty}: {svg}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The `<tspan …>` start tags.
@@ -670,6 +729,37 @@ fn justification_spacing_and_glyph_scaling_are_drawn_in_place() {
     }
 }
 
+/// Type on a path with Justification…'s Desired word or letter spacing or glyph scaling is outlined
+/// with a warning, since a `<textPath>` places its characters one after the other at their own
+/// advances. With the default Desired values it stays a `<textPath>`.
+#[test]
+fn justification_spacing_on_a_path_is_outlined() {
+    use vectorcraft_doc::JustificationOptions;
+    let doc = |j: JustificationOptions| {
+        let mut t = TextObject::point(Point::ZERO, "HO HO", style(12.0));
+        t.para.justification = j;
+        let mut line = BezPath::new();
+        line.move_to((20.0, 100.0));
+        line.line_to((280.0, 100.0));
+        t.kind = TextKind::OnPath { path: PathData::from_bezpath(&line), start: 0.0, end: None };
+        let mut d = Document::new(300.0, 200.0);
+        let n = Node::new(d.alloc_id(), NodeKind::Text(Box::new(t)));
+        let l = d.layers[0].id;
+        d.insert(Some(l), 0, n).unwrap();
+        vectorcraft_svg::export_full(&d, &ExportOptions::default(), None)
+    };
+    let out = doc(JustificationOptions::default());
+    assert!(out.svg.contains("<textPath") && out.warnings.is_empty(), "{:?}", out.warnings);
+    for j in [
+        JustificationOptions { word_spacing: [0.0, 200.0, 300.0], ..JustificationOptions::default() },
+        JustificationOptions { letter_spacing: [0.0, 50.0, 50.0], ..JustificationOptions::default() },
+        JustificationOptions { glyph_scaling: [50.0, 150.0, 200.0], ..JustificationOptions::default() },
+    ] {
+        let out = doc(j);
+        assert!(!out.svg.contains("<textPath") && out.warnings.iter().any(|w| w.contains("Justification")), "{:?}", out.warnings);
+    }
+}
+
 /// Justified and Mojikumi lines whose characters a reader draws where the layout does are written
 /// as before: a segment per style run, and per word on a justified line.
 #[test]
@@ -834,7 +924,7 @@ fn viewer_outlines(svg: &str) -> Vec<BezPath> {
                     let m = Affine::new([m.sx as f64, m.ky as f64, m.kx as f64, m.sy as f64, m.tx as f64, m.ty as f64]);
                     let mut bp = BezPath::new();
                     for s in p.data().segments() {
-                        use usvg::tiny_skia_path::PathSegment as S;
+                        use craft_svg::tree::usvg::tiny_skia_path::PathSegment as S;
                         let pt = |q: usvg::tiny_skia_path::Point| m * Point::new(q.x as f64, q.y as f64);
                         match s {
                             S::MoveTo(a) => bp.move_to(pt(a)),

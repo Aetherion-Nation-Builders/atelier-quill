@@ -27,19 +27,20 @@
 //! moves into its sizes ([`size_scale`], [`fold_scale`]), and the rest (a stretch, skew,
 //! rotation or reflection) stays its transform.
 
+use craft_svg::tree::usvg;
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::ops::{Range, RangeInclusive};
 use std::rc::Rc;
 use std::str::FromStr;
 
-use usvg::roxmltree;
+use craft_geom::kurbo::ParamCurveArclen;
+use craft_geom::{Affine, BezPath, PathData, Point, Rect};
+use craft_svg::tree::usvg::roxmltree;
 use vectorcraft_color::{Color, Paint};
 use vectorcraft_doc::{CharStyle, Dash, Justify, LineCap, LineJoin, ParaDirection, ParaStyle, StrokeLayer, TextKind, TextObject, TextRun};
-use vectorcraft_geom::kurbo::ParamCurveArclen;
-use vectorcraft_geom::{Affine, BezPath, PathData, Point, Rect};
 use vectorcraft_text::{FontDb, PositionedGlyph, TextLayout, spacing_scale};
 
 use super::css::{Styles, XNode};
@@ -773,6 +774,10 @@ struct Ctx {
     /// no usable one. The styles of a `<use>` instance share it, so each path is found and parsed
     /// once however many `<use>` elements show its text.
     paths: Rc<RefCell<HashMap<roxmltree::NodeId, Option<Rc<FollowedPath>>>>>,
+    /// Each element id in the document and the first element in document order that carries it
+    /// ([`Self::element`]). It is built when the first `<textPath>` names an element, and the
+    /// styles of a `<use>` instance share it.
+    ids: Rc<OnceCell<HashMap<Box<str>, roxmltree::NodeId>>>,
 }
 
 /// The path a `<textPath>` follows ([`Ctx::text_path`]).
@@ -787,6 +792,11 @@ struct FollowedPath {
 thread_local! {
     /// How many times [`Ctx::read_text_path`] has read a `<textPath>`'s path on this thread.
     static TEXT_PATH_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How many times [`Ctx::element`] has walked a document's elements on this thread.
+    static ID_WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// When set, [`Ctx::element`] walks the document for each id instead of using the map, so
+    /// tests can compare the two.
+    static LINEAR_IDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl Ctx {
@@ -801,6 +811,7 @@ impl Ctx {
             elems: RefCell::default(),
             strong: RefCell::default(),
             paths: Rc::default(),
+            ids: Rc::default(),
         };
         let root = xml.root_element();
         let dim = |a: &str| root.attribute(a).and_then(|v| cx.length(v, DEFAULT_FONT_SIZE, 0.0)).filter(|v| *v > 0.0);
@@ -823,6 +834,7 @@ impl Ctx {
             elems: RefCell::default(),
             strong: RefCell::default(),
             paths: self.paths.clone(),
+            ids: self.ids.clone(),
         }
     }
 
@@ -1215,16 +1227,18 @@ impl Ctx {
         TEXT_PATH_READS.set(TEXT_PATH_READS.get() + 1);
         let mut author_length = None;
         let mut bp = match tp.attribute("path") {
-            Some(d) => BezPath::from_svg(d).ok()?,
+            Some(d) => crate::parse_svg_path(d).ok()?,
             None => {
                 let id = href(tp)?.trim().strip_prefix('#')?;
-                let el = xml.descendants().find(|n| n.is_element() && n.attribute("id") == Some(id))?;
-                let d = match el.tag_name().name() {
-                    "path" => el.attribute("d")?.to_string(),
-                    _ => self.shape_path(el)?,
+                let el = self.element(xml, id)?;
+                let mut bp = match el.tag_name().name() {
+                    "path" => crate::parse_svg_path(el.attribute("d")?).ok()?,
+                    _ => crate::parse_svg_path(&self.shape_path(el)?).ok()?,
                 };
-                let mut bp = BezPath::from_svg(&d).ok()?;
                 bp.apply_affine(parse_transform(el.attribute("transform")));
+                if !bp.is_finite() {
+                    return None;
+                }
                 author_length =
                     el.attribute("pathLength").and_then(|v| v.trim().parse::<f64>().ok()).filter(|l| l.is_finite() && *l >= 0.0).map(f64::abs);
                 bp
@@ -1235,6 +1249,32 @@ impl Ctx {
         }
         let usable = bp.segments().next().is_some();
         usable.then_some(FollowedPath { path: bp, author_length })
+    }
+
+    /// The first element in document order whose `id` is `id`, as the DOM's `getElementById`
+    /// finds it (https://dom.spec.whatwg.org/#dom-nonelementparentnode-getelementbyid). The first
+    /// call walks `xml` once to build [`Self::ids`]; later calls look the id up there. `xml` is
+    /// the document [`Self::new`] read.
+    fn element<'a, 'i>(&self, xml: &'a roxmltree::Document<'i>, id: &str) -> Option<XNode<'a, 'i>> {
+        #[cfg(test)]
+        if LINEAR_IDS.get() {
+            ID_WALKS.set(ID_WALKS.get() + 1);
+            return xml.descendants().find(|n| n.is_element() && n.attribute("id") == Some(id));
+        }
+        let ids = self.ids.get_or_init(|| {
+            #[cfg(test)]
+            ID_WALKS.set(ID_WALKS.get() + 1);
+            let mut ids = HashMap::new();
+            for n in xml.descendants().filter(|n| n.is_element()) {
+                if let Some(id) = n.attribute("id") {
+                    ids.entry(Box::from(id)).or_insert(n.id());
+                }
+            }
+            ids
+        });
+        let el = xml.get_node(*ids.get(id)?)?;
+        debug_assert_eq!(el.attribute("id"), Some(id), "the id map was built from another document");
+        Some(el)
     }
 
     /// The equivalent path of a basic shape (SVG 2 › Basic Shapes), as path data: what a
@@ -1340,7 +1380,7 @@ impl Ctx {
         }
         let style = self.elem(paras.first().copied().unwrap_or(t)).style.clone();
         let mut obj = TextObject::point(Point::ZERO, &text, style);
-        obj.kind = TextKind::Area { frame: vectorcraft_geom::shapes::rectangle(frame) };
+        obj.kind = TextKind::Area { frame: craft_geom::shapes::rectangle(frame) };
         obj.xf = parse_transform(r.attribute("transform")) * origin;
         let servers = vec![(None, None); obj.runs.len()];
         let b = obj.xf.transform_rect_bbox(frame);
@@ -1911,36 +1951,52 @@ fn lines(
         (left.is_finite() && right.is_finite()).then_some((left, right, at))
     };
     let mut line_left: Vec<f64> = lines.iter().map(|l| l.1).collect();
-    // Where each line's first chunk's left edge goes.
-    let mut first_left: Vec<f64> = vec![];
-    // Where each absolutely placed character's pen goes, from the left edge of its line's first chunk.
-    let mut wants: Vec<(usize, f64)> = vec![];
     // Absolutely placed characters drawn right next to a placed neighbor with no kerning between
     // them (a left-to-right character between right-to-left ones): they stay where the layout puts them.
     let mut unplaced = vec![];
+    // The kerning this placement has added to each character's `kern`.
+    let mut added = vec![0.0f64; n];
     // Kerning changes shaping (pair kerning is off for manually kerned characters): repeat until
     // every character sits on its x.
-    for round in 0..4 {
+    for _ in 0..4 {
         let (runs, bytes) = assemble(cells, breaks);
         let mut text = with_runs(runs.0);
         pin(&mut text);
         let pens = pens(&measure(&text), &bytes, cells);
         // The edges of each line's first chunk, found once a round.
         let first: Vec<Option<(f64, f64, usize)>> = lines.iter().map(|&(s, _)| edges(s, &pens)).collect();
-        if round == 0 {
-            // The chunks as they lie before any is moved: each one's left edge on its anchor.
-            let left_at = |s: usize, x: f64, chunk: Option<(f64, f64, usize)>| chunk.map_or(x, |(left, right, _)| x - anchor_of(s) * (right - left));
-            first_left = lines.iter().zip(&first).map(|(&(s, lx), &chunk)| left_at(s, lx, chunk)).collect();
-            wants = targets
-                .iter()
-                .map(|&(i, x)| {
-                    let chunk = edges(i, &pens);
-                    // The pen of a right-to-left chunk's first character is right of the chunk's left edge.
-                    let pen = pens[i].zip(chunk).map_or(0.0, |(p, (left, ..))| p.start - left);
-                    (i, left_at(i, x, chunk) + pen - first_left[line_of(i)])
-                })
-                .collect();
-        }
+        // The chunks as they lie without the kerning added so far, but shaped as they are now: a
+        // kerned character has lost its pair kerning, which changes the width of its own chunk.
+        let bare = added.iter().any(|&a| a != 0.0).then(|| {
+            let mut bare = cells.to_vec();
+            for ((c, &a), kerned) in bare.iter_mut().zip(&added).zip(cells.iter()) {
+                if a != 0.0 {
+                    if kerned.final_style().kerning.is_some() {
+                        c.style.kerning.get_or_insert(0.0);
+                    }
+                    c.kern -= a;
+                }
+            }
+            let (runs, bytes) = assemble(&bare, breaks);
+            let mut text = with_runs(runs.0);
+            pin(&mut text);
+            self::pens(&measure(&text), &bytes, &bare)
+        });
+        let natural = bare.as_deref().unwrap_or(&pens);
+        // Each chunk's left edge on its anchor.
+        let left_at = |s: usize, x: f64, chunk: Option<(f64, f64, usize)>| chunk.map_or(x, |(left, right, _)| x - anchor_of(s) * (right - left));
+        // Where each line's first chunk's left edge goes.
+        let first_left: Vec<f64> = lines.iter().map(|&(s, lx)| left_at(s, lx, edges(s, natural))).collect();
+        // Where each absolutely placed character's pen goes, from the left edge of its line's first chunk.
+        let wants: Vec<(usize, f64)> = targets
+            .iter()
+            .map(|&(i, x)| {
+                let chunk = edges(i, natural);
+                // The pen of a right-to-left chunk's first character is right of the chunk's left edge.
+                let pen = natural[i].zip(chunk).map_or(0.0, |(p, (left, ..))| p.start - left);
+                (i, left_at(i, x, chunk) + pen - first_left[line_of(i)])
+            })
+            .collect();
         // A line's layout starts at the line's left edge, and its first chunk's left edge is `left`
         // from there (right-to-left kerning can move that chunk).
         line_left = first_left.iter().zip(&first).map(|(&x, chunk)| x - chunk.map_or(0.0, |(left, ..)| left)).collect();
@@ -1985,7 +2041,9 @@ fn lines(
             for &(place, start, want, i) in &points[split..] {
                 if let Some(k) = cut(prev, place) {
                     let d = want - (start - p0 + moved);
-                    cells[k].kern += d / spacing_scale(&cells[k].style, false);
+                    let kern = d / spacing_scale(&cells[k].style, false);
+                    cells[k].kern += kern;
+                    added[k] += kern;
                     moved += d;
                     worst = worst.max(d.abs());
                 } else {
@@ -1998,7 +2056,9 @@ fn lines(
             for &(place, start, want, i) in points[..split].iter().rev() {
                 if let Some(k) = cut(place, prev) {
                     let d = start - p0 - moved - want;
-                    cells[k].kern += d / spacing_scale(&cells[k].style, false);
+                    let kern = d / spacing_scale(&cells[k].style, false);
+                    cells[k].kern += kern;
+                    added[k] += kern;
                     moved += d;
                     worst = worst.max(d.abs());
                 } else {

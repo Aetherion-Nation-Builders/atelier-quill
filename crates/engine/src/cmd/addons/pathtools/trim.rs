@@ -4,14 +4,17 @@
 //! be edited, selected or not. What it removes is worked out by
 //! [`vectorcraft_tools::addons::trim::plan`], which the tool also uses to show it beforehand.
 
+use std::collections::HashSet;
+
+use craft_geom::{Point, Rect};
 use serde_json::{Value, json};
 use vectorcraft_doc::{NodeId, NodeKind};
-use vectorcraft_geom::{Point, Rect};
 use vectorcraft_tools::addons::trim::plan::{self, Limits, Pick, Stretches};
 
-use super::super::super::draw2::replace_with_pieces;
+use super::super::super::draw2::{pieces_in_place, replace_with_pieces};
 use super::super::super::pathops::Beside;
-use super::super::super::{CommandSpec, bad, cmd, finite_numbers, has_doc, number_or};
+use super::super::super::{CommandSpec, bad, cmd, finite_numbers, has_doc, number_or, switch_or};
+use super::{anchor_in_pieces, key_on};
 use crate::{Result, Session};
 
 #[cfg(test)]
@@ -24,7 +27,7 @@ const TOLERANCE: f64 = 3.0;
 const MAX_TOLERANCE: f64 = 100.0;
 /// Most points of `points`.
 const MAX_POINTS: usize = 100_000;
-/// The farthest coordinate the command takes.
+/// The farthest coordinate the command takes on a standard canvas.
 const MAX_COORD: f64 = 1e7;
 
 pub(super) fn specs() -> Vec<CommandSpec> {
@@ -33,7 +36,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         "Trim at Crossings",
         [],
         None,
-        "{at: [x, y], tolerance?: pt 0..100 (3; how near `at` a path counts as under it)} or {rect: [x, y, width, height]} or {points: [[x, y]…] (2 to 100000 points)} remove stretches of paths, a stretch running between two neighboring places where the path is crossed by another path or by itself, or from such a place to an open end: `at` removes the stretch of the nearest path at that point, `rect` every stretch the rectangle touches, `points` every stretch the line through the points crosses. Give exactly one of the three. Every path that can be edited takes part, selected or not, compound path members included; hidden and locked paths, guides and clipping paths (compound ones' members included) are neither trimmed nor counted as crossing; in isolation mode only paths inside the isolated object are trimmed. A path that ends on another marks a place on the other; paths that lie along each other don't cross. A closed path that loses a stretch becomes open, an open path that loses a middle stretch becomes two paths with its appearance in its place in the stacking order, and a path nothing crosses is removed whole; a live shape becomes a plain path. One undo step, none when nothing is removed → {ids (the paths left of those trimmed), removed (stretches)}",
+        "{at: [x, y], tolerance?: pt 0..100 (3; how near `at` a path counts as under it), join?: bool (true)} or {rect: [x, y, width, height], join?} or {points: [[x, y]…] (2 to 100000 points), join?} remove stretches of paths, a stretch running between two neighboring places where the path is crossed by another path or by itself, or from such a place to an open end: `at` removes the stretch of the nearest path at that point, `rect` every stretch the rectangle touches, `points` every stretch the line through the points crosses. Give exactly one of the three. With `join` true the stretches a path keeps side by side stay one piece; with false, in a subpath that loses a stretch, each stretch that stays between two crossings or between a crossing and an open end becomes a piece of its own. Every path that can be edited takes part, selected or not, compound path members included; hidden and locked paths, guides and clipping paths (compound ones' members included) are neither trimmed nor counted as crossing; in isolation mode only paths inside the isolated object are trimmed. A path that ends on another, or within 0.001 pt of it, marks a place on the other; paths that lie along each other don't cross. A closed path that loses a stretch becomes open, with `join` true an open path of only one subpath that loses just one middle stretch becomes two paths with its appearance in its place in the stacking order (with `join` false each stretch that stays between two crossings or between a crossing and an open end in a trimmed subpath becomes a piece of its own), and a path nothing crosses is removed whole; a live shape becomes a plain path. One undo step, none when nothing is removed → {ids (the paths left of those trimmed), removed (stretches)}",
         has_doc,
         trim
     )]
@@ -42,7 +45,9 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 fn pick(p: &Value) -> Result<Pick> {
     const C: &str = "addon.pathtools.trim";
     let given = |key: &str| p.get(key).filter(|v| !v.is_null());
-    let within = |v: &[f64]| v.iter().all(|x| x.abs() <= MAX_COORD);
+    // An infinite canvas takes coordinates up to its own, larger limit.
+    let limit = crate::coord_limit().max(MAX_COORD);
+    let within = |v: &[f64]| v.iter().all(|x| x.abs() <= limit);
     match (given("at"), given("rect"), given("points")) {
         (Some(at), None, None) => {
             let [x, y] = finite_numbers(at).filter(|v| within(v)).ok_or_else(|| bad(C, "`at` must be a point [x, y]"))?;
@@ -53,7 +58,10 @@ fn pick(p: &Value) -> Result<Pick> {
             Ok(Pick::At(Point::new(x, y), tolerance))
         }
         (None, Some(rect), None) => {
-            let [x, y, w, h] = finite_numbers(rect).filter(|v| within(v)).ok_or_else(|| bad(C, "`rect` must be [x, y, width, height]"))?;
+            // A rectangle across the whole canvas is twice as wide as the farthest coordinate.
+            let [x, y, w, h] = finite_numbers(rect)
+                .filter(|[x, y, w, h]| within(&[*x, *y, w / 2.0, h / 2.0]))
+                .ok_or_else(|| bad(C, "`rect` must be [x, y, width, height]"))?;
             Ok(Pick::Rect(Rect::new(x, y, x + w, y + h).abs()))
         }
         (None, None, Some(points)) => {
@@ -80,17 +88,17 @@ fn pick(p: &Value) -> Result<Pick> {
 fn trim(s: &mut Session, p: &Value) -> Result<Value> {
     const C: &str = "addon.pathtools.trim";
     let pick = pick(p)?;
+    let join = switch_or(p, "join", true, C)?;
     let st = s.doc()?;
     // In isolation mode only the isolated object's paths are trimmed; paths outside it still cross them.
     let root = crate::cmd::ordinary_isolation(st);
-    let trimmed = plan::plan(&st.doc, root, &pick, Limits::COMMAND, &mut Stretches::default()).map_err(|e| bad(C, e.message()))?;
-    let removed: usize = trimmed.iter().map(|t| t.count).sum();
-    let plan: Vec<(NodeId, Vec<_>)> = trimmed.into_iter().map(|t| (t.id, t.pieces)).collect();
+    let plan = plan::plan_joined(&st.doc, root, &pick, Limits::COMMAND, &mut Stretches::default(), join).map_err(|e| bad(C, e.message()))?;
+    let removed: usize = plan.iter().map(|t| t.count).sum();
     if plan.is_empty() {
         return Ok(json!({ "ids": [], "removed": 0 }));
     }
     let ids = s.edit(LABEL, |d, sel| {
-        let trimmed: Vec<NodeId> = plan.iter().map(|(id, _)| *id).collect();
+        let trimmed: Vec<NodeId> = plan.iter().map(|t| t.id).collect();
         // The compound paths that may lose their last member.
         let mut compounds: Vec<NodeId> = trimmed
             .iter()
@@ -100,20 +108,26 @@ fn trim(s: &mut Session, p: &Value) -> Result<Value> {
         compounds.dedup();
         let mut beside = Beside::replacing(d, &trimmed);
         let mut all = vec![];
-        for (id, pieces) in plan {
-            let selected = sel.contains(id);
-            sel.anchors.remove(&id);
-            sel.segments.remove(&id);
+        // The selection is read through a set and changed once at the end, so a trim of many
+        // paths does not go through the selected objects once per path and per piece.
+        let mut selected_ids: HashSet<NodeId> = sel.objects.iter().copied().collect();
+        let mut joining: Vec<NodeId> = vec![];
+        let mut gone: Vec<NodeId> = vec![];
+        for plan::Trimmed { id, pieces, from, .. } in plan {
+            let selected = selected_ids.contains(&id);
+            let pieces = pieces_in_place(d, id, pieces);
+            // A key anchor the trim leaves stays on its anchor.
+            let spot = key_on(sel, id).and_then(|r| anchor_in_pieces(d.node(id)?.path_data()?, r, &pieces, &from));
+            sel.select_path_whole(id);
             let made = replace_with_pieces(d, &mut beside, id, pieces)?;
+            if let Some((n, r)) = spot {
+                sel.key_anchor = made.get(n).map(|id| (*id, r));
+            }
             // The pieces of a selected path are selected; what was not selected stays so.
             if made.is_empty() {
-                sel.remove(id);
+                gone.push(id);
             } else if selected {
-                for n in &made {
-                    if !sel.contains(*n) {
-                        sel.add(*n);
-                    }
-                }
+                joining.extend(made.iter().copied().filter(|n| selected_ids.insert(*n)));
             }
             all.extend(made);
         }
@@ -121,8 +135,14 @@ fn trim(s: &mut Session, p: &Value) -> Result<Value> {
         for c in compounds {
             if d.node(c).is_some_and(|n| n.children().is_some_and(|ch| ch.is_empty())) {
                 d.remove(c)?;
-                sel.remove(c);
+                gone.push(c);
             }
+        }
+        sel.remove_all(gone);
+        if let Some((first, rest)) = joining.split_first() {
+            // `add` clears what any change to the object selection clears; the rest are new ids.
+            sel.add(*first);
+            sel.objects.extend_from_slice(rest);
         }
         Ok(all)
     })?;

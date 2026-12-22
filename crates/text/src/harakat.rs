@@ -64,8 +64,14 @@ pub(crate) fn is_diacritic(c: char) -> bool {
 pub(crate) fn paint_only(a: &CharStyle, b: &CharStyle) -> bool {
     // Exhaustive: a new attribute must explicitly keep or relax this boundary rule.
     let CharStyle {
+        // Export diagnostics do not change shaping or cluster boundaries.
+        fill_source_inks: _,
+        stroke_source_inks: _,
+        fill_plate_source: _,
+        stroke_plate_source: _,
         font_family,
         font_style,
+        file_font_id,
         font_version,
         font_axes,
         size,
@@ -100,6 +106,8 @@ pub(crate) fn paint_only(a: &CharStyle, b: &CharStyle) -> bool {
         warichu_gap,
         warichu_scale,
         warichu_align,
+        warichu_chars_before,
+        warichu_chars_after,
         digits,
         diacritic_horizontal: _,
         diacritic_vertical: _,
@@ -127,6 +135,7 @@ pub(crate) fn paint_only(a: &CharStyle, b: &CharStyle) -> bool {
     original_paint == normalized_paint
         && font_family == &b.font_family
         && font_style == &b.font_style
+        && file_font_id == &b.file_font_id
         && font_version == &b.font_version
         && font_axes == &b.font_axes
         && size == &b.size
@@ -156,6 +165,8 @@ pub(crate) fn paint_only(a: &CharStyle, b: &CharStyle) -> bool {
         && warichu_gap == &b.warichu_gap
         && warichu_scale == &b.warichu_scale
         && warichu_align == &b.warichu_align
+        && warichu_chars_before == &b.warichu_chars_before
+        && warichu_chars_after == &b.warichu_chars_after
         && digits == &b.digits
         && font_height_reference == &b.font_height_reference
         && no_break == &b.no_break
