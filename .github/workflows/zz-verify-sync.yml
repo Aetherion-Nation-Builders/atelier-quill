@@ -21,6 +21,8 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "0"
   CARGO_PROFILE_TEST_STRIP: symbols
   CARGO_PROFILE_DEV_STRIP: "true"
+  # Every failing test, not just the first (.config/nextest.toml).
+  NEXTEST_PROFILE: all-failures
 jobs:
   gate:
     name: ${{ matrix.leg }}
