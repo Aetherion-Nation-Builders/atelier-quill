@@ -36,6 +36,7 @@ impl MarkColor {
     }
 
     /// The color of the file's solid pixels.
+    #[cfg(test)]
     fn ink(self) -> Rgba {
         match self {
             MarkColor::Ochre => Rgba::rgb(0xd9, 0xa4, 0x41),
@@ -134,13 +135,12 @@ mod tests {
     /// the transparent fallback, and not faded by the scaling.
     #[test]
     fn the_scaled_artcraft_mark_keeps_its_color_and_clear_ground() {
-        for color in [MarkColor::Ochre] {
-            let small = scaled(&decode(color.png()), 40);
-            assert_eq!(small.size, [40, 40]);
-            assert_eq!(small.pixels[0].a(), 0, "the corner is clear");
-            let ink = color.ink();
-            let near = |p: &Color32| p.a() == 255 && p.to_array().iter().zip(ink.0).all(|(a, b)| a.abs_diff(b) <= 2);
-            assert!(small.pixels.iter().any(near), "{color:?}: no solid pixel in {ink:?}");
-        }
+        let color = MarkColor::Ochre;
+        let small = scaled(&decode(color.png()), 40);
+        assert_eq!(small.size, [40, 40]);
+        assert_eq!(small.pixels[0].a(), 0, "the corner is clear");
+        let ink = color.ink();
+        let near = |p: &Color32| p.a() == 255 && p.to_array().iter().zip(ink.0).all(|(a, b)| a.abs_diff(b) <= 2);
+        assert!(small.pixels.iter().any(near), "{color:?}: no solid pixel in {ink:?}");
     }
 }
