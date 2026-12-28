@@ -619,7 +619,7 @@ fn open_filters_list_vectorcraft_first_and_the_others_by_name() {
         (place_dialog_filters().collect(), "All placeable files", false),
     ] {
         let labels: Vec<_> = filters.iter().map(|f| f.0).collect();
-        assert_eq!(labels[..2], [all, "VectorCraft"], "{labels:?}");
+        assert_eq!(labels[..2], [all, "Atelier Quill"], "{labels:?}");
         let documents = filters[2..].iter().take_while(|f| !others(f)).count();
         let (documents, rest) = filters[2..].split_at(documents);
         assert!(by_name(documents) && by_name(rest), "{labels:?}");
@@ -628,7 +628,9 @@ fn open_filters_list_vectorcraft_first_and_the_others_by_name() {
         // Formats added to `FORMATS` late are sorted in among the early ones, and case is ignored.
         let at = |label: &str| labels.iter().position(|l| *l == label).unwrap_or_else(|| panic!("no {label} filter: {labels:?}"));
         assert!(at("Affinity") < at("BMP") && at("PCX") < at("PDF") && at("Pixar") < at("PNG") && at("WebP") < at("WMF"), "{labels:?}");
-        assert!(at("Atelier Quill Template") > at("TIFF"), "only the native format is moved to the front: {labels:?}");
+        // Atelier: the template keeps its place by name, which is after Affinity here (upstream's,
+        // "VectorCraft Template", sorts after TIFF).
+        assert!(at("Atelier Quill Template") > at("Affinity"), "only the native format is moved to the front: {labels:?}");
     }
     let open: Vec<_> = open_filters_with([materials]).map(|f| f.0).collect();
     let at = |label: &str| open.iter().position(|l| *l == label);
