@@ -350,7 +350,7 @@ mod slot_tests {
         panel.room(egui::vec2(1600.0, 500.0));
         panel.app().session.prefs.ui_brightness = "dark".into();
         panel.frame();
-        for (brightness, per_point) in [("dark", 2.0_f32), ("mediumLight", 1.0)] {
+        for (brightness, per_point) in [("dark", 2.0_f32), ("mediumLight", 3.0)] {
             panel.app().session.prefs.ui_brightness = brightness.into();
             let (shapes, uploads) = panel.paint_at(per_point);
             let button = panel.rect("About Atelier Quill");

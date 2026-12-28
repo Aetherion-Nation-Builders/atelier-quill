@@ -26,7 +26,7 @@ mod tests {
         let result = run_command(&mut editor, "window.workspace.import", &json!({"path": "test.vcworkspace"}));
         crate::i18n::set_current(previous);
         let error = result.expect("workspace import command").expect_err("invalid workspace");
-        assert_eq!(error, "Invalid Atelier Quill workspace file");
+        assert_eq!(error, "Invalid VectorCraft workspace file");
         assert_ne!(crate::i18n::message(swedish, &error), error);
     }
 

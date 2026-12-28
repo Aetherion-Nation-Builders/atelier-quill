@@ -381,7 +381,7 @@ fn a_pending_pdf_export_is_recorded_after_another_export_is_written() {
         app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
         app.run(START_RECORDING, json!({})).unwrap();
         for _ in 0..2 {
-            assert_eq!(app.run("file.export.pdf", json!({"preset": "Atelier Quill Default"})).unwrap(), json!({"pending": "fileDialog"}));
+            assert_eq!(app.run("file.export.pdf", json!({"preset": "VectorCraft Default"})).unwrap(), json!({"pending": "fileDialog"}));
         }
         picker.answer_saved("/tmp/First.pdf", None);
         crate::tests::picks::poll(&mut app, &ctx);
