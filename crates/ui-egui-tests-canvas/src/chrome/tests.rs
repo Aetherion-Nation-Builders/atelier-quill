@@ -136,7 +136,7 @@ fn the_app_bar_gives_up_its_right_hand_controls_in_order() {
     // The bar is the shell's title bar, which only the whole window's frame draws.
     let mut bar = Shown::new(app, egui::vec2(1600.0, 600.0), |app, ui| app.ui(ui));
     // In the order the bar gives them up; the search's name goes on with its chord.
-    let controls = ["Discord", "Search commands", "Choose a workspace"];
+    let controls = ["Nation", "Search commands", "Choose a workspace"];
     let mut before: Option<Vec<bool>> = None;
     let mut search_widths = vec![];
     for width in (30..=160).rev().map(|w| w as f32 * 10.0) {
@@ -231,7 +231,7 @@ fn the_app_bar_keeps_its_right_hand_controls_an_item_gap_apart() {
     });
     bar.frame(Vec::new()).frame(Vec::new());
     assert!(gap.get() > 0.0, "the item gap is read from the theme");
-    let controls = ["Discord", "Search commands", "Choose a workspace"];
+    let controls = ["Nation", "Search commands", "Choose a workspace"];
     let rects: Vec<egui::Rect> = controls.iter().map(|c| bar.app_bar_control(c).unwrap_or_else(|| panic!("{c} shows")).rect).collect();
     for pair in rects.windows(2) {
         let between = pair[1].left() - pair[0].right();
@@ -305,7 +305,7 @@ fn the_app_bar_clears_the_window_buttons_centered_on_it() {
 #[test]
 fn the_artcraft_mark_opens_about_from_the_pointer_and_the_keyboard() {
     use craft::host::target::WindowChrome;
-    let link = "ArtCraft website";
+    let link = "Atelier suite";
     let mut clicked = app_bar_in(WindowChrome::Integrated);
     assert!(clicked.find(link).is_none(), "About is closed");
     let mark = clicked.app_bar_control("About Atelier Quill").expect("the mark shows");

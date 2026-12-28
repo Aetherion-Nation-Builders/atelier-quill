@@ -496,7 +496,7 @@ fn a_save_panel_records_only_the_file_it_picks() {
     assert_eq!(app.run("file.saveCopy", json!({})).unwrap(), json!({"pending": "fileDialog"}));
     picker.cancel();
     crate::tests::picks::poll(&mut app, &ctx);
-    app.run("file.export.pdf", json!({"preset": "Atelier Quill Default"})).unwrap();
+    app.run("file.export.pdf", json!({"preset": "VectorCraft Default"})).unwrap();
     picker.cancel();
     crate::tests::picks::poll(&mut app, &ctx);
     assert_eq!(app.run("file.saveCopy", json!({})).unwrap(), json!({"pending": "fileDialog"}));

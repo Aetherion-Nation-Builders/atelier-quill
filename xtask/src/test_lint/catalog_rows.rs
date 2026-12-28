@@ -160,7 +160,8 @@ const LISTS: &[List] = &[
 
 /// `cargo xtask catalog-rows`: fails when a catalog lacks a row that a test needs.
 pub fn run(root: &Path) -> Result<(), String> {
-    let is_catalog = |p: &String| p.strip_prefix(CATALOGS).is_some_and(|name| !name.contains('/') && name.ends_with(".tsv"));
+    // Atelier: `brand.tsv` holds the brand layer's rows, not a language, so it is no catalog here.
+    let is_catalog = |p: &String| p.strip_prefix(CATALOGS).is_some_and(|name| !name.contains('/') && name.ends_with(".tsv") && name != "brand.tsv");
     let catalogs: Vec<String> = crate::repo_files(root)?.into_iter().filter(is_catalog).collect();
     let files: BTreeSet<&str> = LISTS.iter().flat_map(|list| [list.test.0, list.file]).chain([I18N_TESTS]).collect();
     let files: Vec<String> = files.into_iter().map(str::to_owned).collect();
