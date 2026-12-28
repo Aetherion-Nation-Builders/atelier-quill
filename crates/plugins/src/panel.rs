@@ -127,19 +127,22 @@ pub enum Event {
     /// base64 encoded. The host reads the file and checks the base64 (this crate has no base64 of
     /// its own); the plug-in never learns where the file is.
     File { target: String, name: String, data_base64: String },
-    /// The selection changed: another document came to the front, or other objects were selected.
+    /// The selection changed: another document came to the front, or other objects, or other
+    /// anchors or segments of them, were selected.
     /// Only a panel that asks for it in its manifest ([`crate::PanelEvent::Selection`]) is sent it,
     /// and its answer runs no commands (the host refuses them): commands that select would send it
     /// again.
     Selection,
     /// The active document or its settled persistent content changed. Its answer runs no commands.
     Document,
+    /// The interface theme changed. Its answer runs no commands.
+    Theme { dark: bool },
 }
 
 impl Event {
     /// The event `v` describes: `{"type": "open"}`, `{"type": "click", "target"}`,
     /// `{"type": "change", "target", "value"}`, `{"type": "file", "target", "name", "dataBase64"}`
-    /// or `{"type": "selection"}` or `{"type": "document"}`.
+    /// `{"type": "selection"}`, `{"type": "document"}` or `{"type": "theme", "dark"}`.
     pub fn parse(v: &Value) -> std::result::Result<Event, String> {
         let target = || match v.get("target").and_then(Value::as_str) {
             Some(t) if !t.is_empty() && t.len() <= MAX_TARGET => Ok(t.to_string()),
@@ -165,7 +168,11 @@ impl Event {
             }
             Some("selection") => Ok(Event::Selection),
             Some("document") => Ok(Event::Document),
-            _ => Err("`event.type` must be \"open\", \"click\", \"change\", \"file\", \"selection\" or \"document\"".into()),
+            Some("theme") => {
+                let dark = v.get("dark").and_then(Value::as_bool).ok_or_else(|| "`event.dark` must be a boolean".to_string())?;
+                Ok(Event::Theme { dark })
+            }
+            _ => Err("`event.type` must be \"open\", \"click\", \"change\", \"file\", \"selection\", \"document\" or \"theme\"".into()),
         }
     }
 
@@ -178,6 +185,7 @@ impl Event {
             Event::File { target, name, data_base64 } => json!({"type": "file", "target": target, "name": name, "dataBase64": data_base64}),
             Event::Selection => json!({"type": "selection"}),
             Event::Document => json!({"type": "document"}),
+            Event::Theme { dark } => json!({"type": "theme", "dark": dark}),
         }
     }
 }
@@ -192,8 +200,10 @@ pub struct Given<'a> {
     pub values: &'a Value,
     /// The document and the ids of the selected objects (`None` without a document, or without
     /// `doc.read`): the panel is given their paths and compound paths as a filter is given them
-    /// ([`crate::objects::encode_input_with`]), within what is left of its input allowance.
+    /// ([`crate::objects::encode_input_picked`]), within what is left of its input allowance.
     pub objects: Option<(&'a vectorcraft_doc::Document, &'a [vectorcraft_doc::NodeId])>,
+    /// The document's selection, whose picked anchors and segments the objects come with.
+    pub selection: Option<&'a vectorcraft_doc::Selection>,
     /// What it keeps with the active document (`null` without one, or when it keeps nothing).
     pub document_data: Value,
 }
@@ -241,7 +251,7 @@ fn input(given: &Given, capacity: usize) -> Result<Vec<u8>> {
     // closing `}`, the list and `,"objects":` add 13 to it.
     let room = capacity.saturating_sub(input.len()).saturating_add(1);
     let objects = match given.objects {
-        Some((doc, ids)) => crate::objects::encode_input_with(doc, ids, &[], room)?.0,
+        Some((doc, ids)) => crate::objects::encode_input_picked(doc, ids, &[], given.selection, room)?.0,
         None => b"{\"objects\":[]}".to_vec(),
     };
     // `{"objects":[…]}` becomes the last member of the input.
@@ -446,7 +456,7 @@ mod tests {
             })
             .collect();
         let (event, state, values) = (Event::Open, json!({"k": 1}), json!({"width": 40}));
-        let given = Given { event: &event, state: &state, values: &values, objects: Some((&d, &ids)), document_data: Value::Null };
+        let given = Given { event: &event, state: &state, values: &values, objects: Some((&d, &ids)), selection: None, document_data: Value::Null };
         let whole = input(&given, usize::MAX).unwrap();
         let v: Value = serde_json::from_slice(&whole).unwrap();
         assert_eq!((&v["event"], &v["state"], &v["values"]), (&json!({"type": "open"}), &state, &values));

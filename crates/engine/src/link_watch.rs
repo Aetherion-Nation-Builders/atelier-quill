@@ -122,8 +122,7 @@ impl PlateContent {
     }
 
     fn read(links: Vec<PlateLink>, base: LinkBase, mut fingerprints: PlateFingerprints) -> Arc<Self> {
-        let read_bytes =
-            links.iter().flat_map(|link| &link.files).filter(|file| file.hash.is_some()).map(|file| file.size).fold(0u64, u64::saturating_add);
+        let read_bytes = crate::cmd::links::plate_bytes(&links, base);
         let checks = crate::cmd::links::check_plate_links(&links, base, (read_bytes >= 8 * 1024 * 1024).then_some(&mut fingerprints));
         Arc::new(Self { links, checks, read_bytes, fingerprints })
     }
@@ -412,8 +411,10 @@ impl Session {
         if self.in_interaction() {
             return Ok(none());
         }
-        // This document's last stamps; those of closed documents are dropped.
-        let open: HashSet<u64> = self.documents().iter().map(|d| d.uid).collect();
+        // This document's last stamps; those of documents closed for good are dropped. One that can
+        // be reopened keeps its own, so a file changed meanwhile is noticed once it is open again.
+        let open = self.documents().iter().map(|d| d.uid);
+        let open: HashSet<u64> = open.chain(self.closed_documents().iter().map(crate::ClosedDocument::uid)).collect();
         let mut before: HashMap<String, Stamp> = HashMap::new();
         self.link_stamps.retain(|(u, p), s| {
             if *u == uid {

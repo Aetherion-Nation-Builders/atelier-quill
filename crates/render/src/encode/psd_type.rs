@@ -13,7 +13,8 @@ use vectorcraft_doc::{CharStyle, Composer, Justify, Node, NodeKind, ParaStyle, T
 /// whose characters use only the attributes a type layer carries ([`carried`]) in solid colours
 /// with whole-number tracking, each drawn with its own font (no fallback font), without strokes or
 /// inline graphics, whose paragraphs set only an alignment ([`flat`]) and run left to right, and
-/// without System Layout, Optical Margin Alignment, ruby, an appearance of its own, effects or an
+/// without System Layout, whole-point advances counted in another width than 1 pt
+/// ([`TextObject::whole_width`]), Optical Margin Alignment, ruby, an appearance of its own, effects or an
 /// opacity mask. Other type stays pixels.
 pub(super) fn editable(n: &Node) -> Option<&TextObject> {
     let NodeKind::Text(t) = &n.kind else { return None };
@@ -23,6 +24,7 @@ pub(super) fn editable(n: &Node) -> Option<&TextObject> {
     let plain = matches!(t.kind, TextKind::Point)
         && !text.is_empty()
         && !t.system_layout
+        && t.whole_widths().is_none_or(|width| width == 1.0)
         && !t.optical_margin
         && t.ruby.is_empty()
         && !t.stacks_warichu()
@@ -48,9 +50,10 @@ pub(super) fn editable(n: &Node) -> Option<&TextObject> {
     plain.then_some(&**t)
 }
 
-/// The face the text of style `s` is drawn with: its font version when that is installed.
+/// The face the text of style `s` is drawn with: its font version when that is installed. `None`
+/// when its family isn't available and another family's face draws it.
 fn face(s: &CharStyle) -> Option<std::sync::Arc<vectorcraft_text::FontFace>> {
-    vectorcraft_text::FontDb::global().face_version(&s.font_family, &s.font_style, s.font_version.as_deref())
+    vectorcraft_text::FontDb::global().own_face_version(&s.font_family, &s.font_style, s.font_version.as_deref())
 }
 
 /// Does paragraph `p` set only its alignment, the others being at their defaults (no indents,
@@ -98,6 +101,8 @@ fn carried(s: &CharStyle) -> bool {
         font_family: s.font_family.clone(),
         font_style: s.font_style.clone(),
         font_version: s.font_version.clone(),
+        // Type that keeps a file's font name is written in the face it is drawn in.
+        font_postscript: s.font_postscript.clone(),
         size: s.size,
         leading: s.leading,
         tracking: s.tracking,
@@ -118,6 +123,7 @@ fn carried(s: &CharStyle) -> bool {
         underline: s.underline,
         strikethrough: s.strikethrough,
         all_caps: s.all_caps,
+        new_type: s.new_type,
         ..CharStyle::default()
     };
     only == *s

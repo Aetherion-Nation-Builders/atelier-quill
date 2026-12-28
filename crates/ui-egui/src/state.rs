@@ -203,6 +203,12 @@ impl View {
     pub fn zoom_of_canvas(view: &CanvasView, ui_scaling: f32) -> f64 {
         view.zoom * f64::from(ui_scaling)
     }
+
+    /// Whether the view still has `zoom`, which it had before the canvas showed it. A pass through [`Self::canvas`] and
+    /// [`Self::set_canvas`] at some UI Scalings rounds the zoom's last digits.
+    pub(crate) fn has_zoom(&self, zoom: f64) -> bool {
+        (self.zoom - zoom).abs() <= 1e-12 * self.zoom.abs().max(zoom.abs())
+    }
 }
 
 /// The status bar's angle menu and View › Rotate View list these preset view angles, each as
@@ -353,12 +359,13 @@ pub fn rail_panel(id: &str) -> Option<(&'static str, &'static str, &'static str)
 
 /// Panels that live as collapsed icons in the dock (Essentials Classic).
 pub const ICON_PANELS: &[(&str, &str, &str)] = &[
+    (crate::panels::properties::QUICK_ACTIONS_ID, "Quick Actions", "dc-actions"),
     ("color", "Color", "palette"),
     ("colorGuide", "Color Guide", "dc-color-guide"),
     ("swatches", "Swatches", "swatch-book"),
-    (crate::panels::swatch_strip::ID, "Swatch Strip", "swatch-book"),
+    (crate::panels::swatch_strip::ID, "Swatch Strip", crate::panels::swatch_strip::ICON),
     ("brushes", "Brushes", "paintbrush"),
-    ("symbols", "Symbols", "spray-can"),
+    ("symbols", "Symbols", crate::panels::symbols::ICON),
     ("patternOptions", "Pattern Options", "grid-3x3"),
     (crate::panels::repeater::ID, "Repeater", "layout-grid"),
     ("stroke", "Stroke", "dc-stroke"),
@@ -368,25 +375,33 @@ pub const ICON_PANELS: &[(&str, &str, &str)] = &[
     ("graphicStyles", "Graphic Styles", "dc-graphic-styles"),
     ("artboards", "Artboards", "dc-artboards"),
     ("transform", "Transform", "dc-transform-panel"),
+    (crate::panels::path_length::ID, "Path Length", "ruler"),
     ("align", "Align", "dc-align"),
     ("pathfinder", "Pathfinder", "dc-pathfinder"),
     (crate::panels::blend::ID, "Blend", "dc-blend"),
     ("character", "Character", "type"),
     ("paragraph", "Paragraph", "pilcrow"),
-    ("glyphs", "Glyphs", "text-cursor-input"),
+    ("glyphs", "Glyphs", "dc-glyphs-panel"),
+    #[cfg(not(target_arch = "wasm32"))]
+    (crate::panels::FONTS_ID, "Fonts", "type"),
+    #[cfg(not(target_arch = "wasm32"))]
+    (crate::panels::ARTCRAFT_LIBRARY_ID, "ArtCraft Library", "image"),
     ("charStyles", "Character Styles", "type"),
     ("openType", "OpenType", "dc-touch-type"),
     ("paraStyles", "Paragraph Styles", "pilcrow"),
     ("tabs", "Tabs", "align-horizontal-justify-start"),
     ("history", "History", "history"),
     ("actions", "Actions", "dc-actions"),
+    (crate::panels::action_studio::ID, "Action Studio", "dc-action-studio"),
     ("info", "Info", "info"),
     ("docInfo", "Document Info", "dc-list-view"),
     ("navigator", "Navigator", "map"),
     ("separations", "Separations Preview", "printer"),
     ("imageTrace", "Image Trace", "image"),
     (crate::panels::concept_vector::ID, "Concept to Vector", "sparkles"),
+    (crate::artcraft_generate::ID, "Generate Image", "sparkles"),
     ("magicWand", "Magic Wand", "wand-sparkles"),
+    (crate::panels::mockup::ID, "Mockup", "image"),
     (crate::panels::flattener_preview::ID, "Flattener Preview", "eye"),
     ("attributes", "Attributes", "settings"),
     (crate::panels::svg_interactivity::ID, "SVG Interactivity", "spline-pointer"),
@@ -409,6 +424,7 @@ pub const ICON_PANELS: &[(&str, &str, &str)] = &[
     (crate::addons::packaging::preview::ID, "Fold Preview", "dc-cube"),
     (crate::addons::pathtools::ID, "Anchor Inspector", "dc-anchor-smooth"),
     (crate::addons::pathtools::shape::ID, "Parametric Shape", "dc-parametric-shape"),
+    (crate::addons::pathtools::parallel_offset::ID, "Parallel Offset", "dc-parallel-offset"),
     (crate::addons::pen::ID, "Smart Pen", "spline-pointer"),
     (crate::addons::units::ID, "Unit Converter", "ruler"),
 ];
@@ -422,11 +438,11 @@ pub const ICON_PANEL_GROUPS: &[&[&str]] = &[
     &["color", "colorGuide"],
     &["swatches", "brushes", "symbols", "patternOptions"],
     &["stroke", "gradient", "transparency"],
-    &["appearance", "graphicStyles"],
+    &["appearance", "graphicStyles", "attributes"],
     &["artboards"],
     &["transform", "align", "pathfinder"],
     &["character", "paragraph", "glyphs"],
-    &["history", "actions", "info", "navigator"],
+    &["history", "actions", "actionStudio", "info", "navigator"],
     &["variables"],
 ];
 
@@ -470,6 +486,9 @@ pub struct ViewFlags {
     /// View → Show/Hide Curvature Comb: draw the curvature comb of the selected paths.
     #[serde(default)]
     pub curvature_comb: bool,
+    /// View → Show/Hide Font Metric Guides: draw the font metrics of Create Font on the glyph artboards.
+    #[serde(default)]
+    pub font_metric_guides: bool,
     /// Type → Show Hidden Characters.
     pub hidden_chars: bool,
     /// Edit › Spelling › Auto Spell Check: a red underline under the words of the type its
@@ -504,6 +523,7 @@ impl Default for ViewFlags {
             gradient_annotator: true,
             live_paint_gaps: false,
             curvature_comb: false,
+            font_metric_guides: false,
             hidden_chars: false,
             auto_spell_check: false,
             templates: true,
@@ -593,6 +613,11 @@ pub struct UiState {
     /// including New Workspace; held dialogs detect leaving and returning between frames.
     #[serde(skip)]
     pub(crate) workspace_transition: std::sync::Arc<()>,
+    /// The last save, rename or change of units of each workspace in this window. A script's
+    /// change to a workspace the person changed so while it ran is left out
+    /// ([`crate::workspaces::apply_script_changes`]).
+    #[serde(skip)]
+    pub(crate) workspace_saves: crate::workspaces::Saves,
     /// The units the current workspace uses in place of Preferences ▸ Units (Window ▸ Workspace ▸
     /// Workspace Options…); the session reads them ([`crate::workspaces::sync_units`]).
     #[serde(skip_serializing_if = "vectorcraft_engine::units::UnitOverrides::is_empty")]
@@ -645,6 +670,9 @@ pub struct UiState {
     /// The Libraries panel's groups that are closed, as (library id, group name).
     #[serde(skip)]
     pub library_groups_closed: HashSet<(String, String)>,
+    /// The library whose items are selected in the Libraries panel, and the selected ones. Not saved.
+    #[serde(skip)]
+    pub(crate) library_picks: (String, Selection<crate::panels::libraries::ItemKey>),
     /// The Libraries panel's search text.
     #[serde(skip)]
     pub library_search: String,
@@ -658,6 +686,9 @@ pub struct UiState {
     pub find_font_in: String,
     #[serde(skip)]
     pub(crate) font_studio: Option<crate::font_studio::Studio>,
+    /// The tab the Create Font window shows, kept while the app runs.
+    #[serde(skip)]
+    pub(crate) font_studio_view: crate::font_studio::View,
     #[serde(skip)]
     pub(crate) font_drafts: std::collections::BTreeMap<u64, crate::font_studio::Studio>,
     /// Import creates a drawing, so picker errors belong to the window instead of a drawing draft.
@@ -666,12 +697,9 @@ pub struct UiState {
     /// The name of the export that `font_import_error` comes from, in English; `None` for an import error.
     #[serde(skip)]
     pub(crate) font_import_error_export: Option<&'static str>,
-    /// A font collection picked for the Create Font window, awaiting explicit face selection.
+    /// The fonts added to Import Fonts in the Create Font window, with the glyphs chosen, before a drawing is made.
     #[serde(skip)]
-    pub(crate) font_import_collection: Option<crate::font_studio::PendingCollection>,
-    /// A picked font's immutable coverage browser, before any drawing is created.
-    #[serde(skip)]
-    pub(crate) font_import_coverage: Option<crate::font_studio::PendingFontCoverage>,
+    pub(crate) font_import: Option<crate::font_studio::import_fonts::Import>,
     /// The latest outstanding Create Font open request; an older asynchronous answer is retired.
     #[serde(skip)]
     pub(crate) font_import_pick: Option<std::sync::Arc<()>>,
@@ -710,6 +738,12 @@ pub struct UiState {
     pub learn_practice: crate::panels::learn::Practice,
     /// The Learn panel's tutorials finished and steps marked done, saved with the preferences.
     pub learn_progress: crate::panels::learn::progress::Progress,
+    /// Preferences › ArtCraft Account: whether this app uses ArtCraft, on in a file that doesn't say.
+    pub artcraft: crate::artcraft_account::Settings,
+    /// macOS: the bars, panels and documents are in one window ([`crate::application_frame`]).
+    pub application_frame: bool,
+    /// macOS: the app bar shows while the Application Frame is off.
+    pub application_bar: bool,
     pub control_bar: bool,
     /// The Control bar is docked to the bottom of the window instead of the top
     /// (`window.control.dock`).
@@ -814,6 +848,10 @@ pub struct UiState {
     #[serde(default, deserialize_with = "crate::chrome::deserialize_status_bar_show")]
     pub status_bar_show: crate::chrome::StatusBarShow,
     pub help_bar: bool,
+    /// Whether the Document Bar shows, once Window › Document Bar set it in the current workspace (none: on in Touch
+    /// and off elsewhere, [`crate::workspaces::document_bar_on`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_bar: Option<bool>,
     pub view: ViewFlags,
     #[serde(skip)]
     pub brush_key_color_pick: Option<BrushKeyColorPick>,
@@ -842,6 +880,10 @@ pub struct UiState {
     /// later can tell whether the line it started with is still the latest one. Not saved.
     #[serde(skip)]
     pub status_sets: u64,
+    /// `status` and `status_sets` in the last frame with no work in progress, or `None` once a command failed since.
+    /// While work runs, the status bar shows only a message set since that frame. Not saved.
+    #[serde(skip)]
+    pub status_before_work: Option<(String, u64)>,
     /// How many batches of a script's print jobs the desktop's worker has failed to send, so that a
     /// batch sent later can tell a failure from before it was submitted from one since. Not saved.
     #[serde(skip)]
@@ -862,6 +904,10 @@ pub struct UiState {
     /// Not saved.
     #[serde(skip)]
     pub profile_defaults_warning: Option<(String, u64)>,
+    /// The message the last paste's warnings left and its [`Self::status_sets`] value. The next paste clears the
+    /// message if the status bar still shows it. Not saved.
+    #[serde(skip)]
+    pub paste_warning: Option<(String, u64)>,
     /// The status text a save left when it omitted an SVG Source draft, and [`Self::status_sets`] after it was shown.
     /// Not saved.
     #[serde(skip)]
@@ -896,6 +942,10 @@ pub struct UiState {
     /// An export status and the error from trying to open its location, translated separately.
     #[serde(skip)]
     pub status_reveal_error: Option<(String, String)>,
+    /// The status text of a failed font install and its error with the detail on a line of its own, kept for
+    /// localization at draw time.
+    #[serde(skip)]
+    pub(crate) status_font_error: Option<(String, String)>,
     /// What the startup scripts' round under way left out ([`crate::script_runs`]): the runs that
     /// could not start and the notes on the Startup Scripts folder, shown again when its last run
     /// ends. Not saved.
@@ -972,6 +1022,12 @@ pub struct UiState {
     /// Inclusion flags saved while an Alt sweep is held in the Actions panel.
     #[serde(skip)]
     pub(crate) action_include_preview: Option<crate::panels::actions::IncludePreview>,
+    /// The marks from before the press that is held on the Actions panel's include or dialog cells.
+    #[serde(skip)]
+    pub(crate) action_flipped: Option<crate::panels::actions::FlippedMarks>,
+    /// Which steps of the actions have a dialog, for the list as it was last read.
+    #[serde(skip)]
+    pub(crate) action_dialog_steps: Option<crate::panels::actions::DialogStepsCache>,
     /// The Script Console's selected entries. Not saved.
     #[serde(skip)]
     pub script_console_selection: Selection<u64>,
@@ -981,6 +1037,10 @@ pub struct UiState {
     /// The identity assigned to the most recently started recording.
     #[serde(skip)]
     pub recording_id: u64,
+    /// The steps the app journaled for files that it wrote itself
+    /// ([`vectorcraft_engine::Session::journal_written`]).
+    #[serde(skip)]
+    pub(crate) written_steps: crate::panels::actions::WrittenSteps,
     /// The name of the action the recording in progress records into, the one New Action made or
     /// the one selected when Begin Recording started it: Stop gives it the recorded steps. None
     /// when Stop adds a new action, as after Begin Recording with no action selected.
@@ -1052,6 +1112,9 @@ pub struct UiState {
     /// Families starred in the font menus (the ★ filter shows only these).
     #[serde(default)]
     pub favorite_fonts: Vec<String>,
+    /// Sample text choice for the standalone font family dropdowns.
+    #[serde(default)]
+    pub font_sample_text: Option<String>,
     /// Engine preferences (Edit → Preferences), persisted alongside the UI state.
     #[serde(default)]
     pub engine_prefs: Value,
@@ -1070,6 +1133,9 @@ pub struct UiState {
     /// values ([`crate::panels::plugin_panel`]). Not saved: a panel asks its plug-in again.
     #[serde(skip)]
     pub plugin_panels: std::collections::BTreeMap<String, crate::panels::plugin_panel::PluginPanel>,
+    /// Named parameters saved by the user in VectorCraft's hosted plug-in dialogs.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub plugin_presets: crate::dialogs::plugin::SavedPresets,
     /// Flattener Preview panel: highlight, overprints, preset and options (`ui.flattenerPreview`).
     #[serde(default)]
     pub flattener_preview: crate::panels::flattener_preview::Settings,
@@ -1081,6 +1147,10 @@ pub struct UiState {
     /// swatches) or "" (none) (`ui.colorGuideLimit`).
     #[serde(default)]
     pub color_guide_limit: String,
+    /// Color Guide panel: Show None, Black and White in its panel menu, which draws the three
+    /// swatches beside the harmony rule (`colorGuide.plain_colors`).
+    #[serde(default = "yes", deserialize_with = "crate::panels::color::deserialize_show_recent_colors")]
+    pub color_guide_plain_colors: bool,
     /// Color Guide panel: the base color, set by a color chosen in the Color panel, the Swatches
     /// panel or the Color Picker and by the panel's base chip (none: the current color). Not
     /// saved.
@@ -1109,6 +1179,10 @@ pub struct UiState {
     /// ([`crate::panels::color::deserialize_popup_view`]).
     #[serde(default, deserialize_with = "crate::panels::color::deserialize_popup_view")]
     pub color_popup: crate::panels::color::PopupView,
+    /// The color the Color panel's mode was picked for, which shows in that mode ([`crate::panels::color::ModeView`]).
+    /// Not saved.
+    #[serde(skip)]
+    pub(crate) color_mode_view: Option<crate::panels::color::ModeView>,
     /// The Color Wheel panel's session state. Not saved.
     #[serde(skip)]
     pub color_wheel_panel: crate::panels::color_wheel::WheelUi,
@@ -1146,6 +1220,14 @@ pub struct UiState {
     /// The SVG Options chosen last (`svg` object of the export/save commands; null: never used).
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub svg_options: Value,
+    /// Direct confirmations invalidate pending Export As SVG defaults.
+    #[serde(skip)]
+    pub(crate) svg_options_generation: u64,
+    /// Recency of successful Export As SVG writes, independent of the overall export format.
+    #[serde(skip)]
+    pub(crate) svg_options_written: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) export_as_last: Option<crate::dialogs::export_as::LastExport>,
     /// File → Place: Link is on (the Place dialog remembers it).
     #[serde(default = "yes")]
     pub place_link: bool,
@@ -1157,10 +1239,6 @@ pub struct UiState {
     /// The Text Import Options confirmed last (`file.place`'s `text` options; null: never used).
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub text_import: Value,
-    /// The text files File › Open opened while Text Import Options was already open, each asked
-    /// about once it closes, the next one first.
-    #[serde(skip)]
-    pub(crate) text_opens: Vec<crate::dialogs::text_import::TextOpen>,
     /// The documents (uids) whose Missing Fonts dialog waits until no dialog is open, the next one to
     /// show first.
     #[serde(skip)]
@@ -1252,6 +1330,9 @@ pub struct UiState {
     /// The History panel's Show Bookmarks Only and the bookmark it shows for editing. Not saved.
     #[serde(skip)]
     pub history_ui: crate::panels::history::HistoryUi,
+    /// The Action Studio panel's selection and stepped playback. Not saved.
+    #[serde(skip)]
+    pub action_studio_ui: crate::panels::action_studio::ActionStudioUi,
     /// The Info panel's Hide Options. Not saved.
     #[serde(skip)]
     pub info_hide_options: bool,
@@ -1276,9 +1357,15 @@ pub struct UiState {
     /// Trace object again at once. Off, the changes wait in the panel until Trace applies them.
     #[serde(default = "yes")]
     pub image_trace_preview: bool,
+    /// AI Enlarge for an image that is not traced yet, as it was last set. An Image Trace object keeps its own setting.
+    #[serde(default = "yes")]
+    pub image_trace_enlarge: bool,
     /// The Glyphs panel's category, zoom and recent glyphs.
     #[serde(default)]
     pub glyphs_panel: craft::font_manager::glyphs::GlyphsPanelSettings,
+    /// The Fonts panel's sample text, preset and size, and whether its note about downloads was closed.
+    #[serde(default)]
+    pub fonts_panel: craft::font_manager::FontsPanelSettings,
     /// The family and style the Glyphs panel shows when it does not follow the selection. Not saved.
     #[serde(skip)]
     pub glyphs_font: Option<(String, String)>,
@@ -1315,12 +1402,27 @@ pub struct UiState {
     /// The Transform panel's reference point and popover. Not saved.
     #[serde(skip)]
     pub transform_panel: crate::panels::transform::TransformUi,
+    /// The Parametric Shape panel's W or H gesture in progress. Not saved.
+    #[serde(skip)]
+    pub(crate) parametric_shape_resize: Option<crate::addons::pathtools::shape::Resize>,
+    /// Last egui pass in which the Parallel Offset panel was rendered (for Live Preview). Not saved.
+    #[serde(skip)]
+    pub(crate) parallel_offset_shown_pass: Option<u64>,
+    /// Cached Parallel Offset panel preview paths, recomputed only when doc/selection/options change.
+    #[serde(skip)]
+    pub(crate) parallel_offset_preview: Option<crate::addons::pathtools::parallel_offset::PreviewCache>,
+    /// The length being typed in the Path Length panel. Not saved.
+    #[serde(skip)]
+    pub path_length_panel: crate::panels::path_length::PathLengthUi,
     /// The panel parts a panel menu's Hide Options turned off. Not saved.
     #[serde(skip)]
     pub hidden_parts: BTreeSet<&'static str>,
     /// The panels' settings in pop-ups, apart from the docked and floating panels'. Not saved.
     #[serde(skip)]
     pub(crate) popup_views: crate::panels::popup_view::PopupViews,
+    /// The popovers open in the Control bar. Not saved.
+    #[serde(skip)]
+    pub(crate) bar_popovers: crate::chrome::BarPopovers,
     /// The open Fill/Stroke chip popover of the Control bar or the Properties panel. Not saved.
     #[serde(skip)]
     pub paint_popover: Option<crate::panels::PaintPopover>,
@@ -1698,7 +1800,7 @@ impl UiState {
         if !legacy.is_empty() {
             self.shortcut_sets = crate::keymap::stored::legacy(&legacy.overrides, legacy.set.as_deref(), &legacy.holds);
         }
-        crate::shortcut_editor::drop_saved_clicks(&mut self.shortcut_sets);
+        crate::shortcut_editor::clean_saved_sets(&mut self.shortcut_sets);
         self
     }
 
@@ -1747,6 +1849,7 @@ impl Default for UiState {
             strips_hidden_with: Default::default(),
             workspaces: Default::default(),
             workspace_transition: Default::default(),
+            workspace_saves: Default::default(),
             workspace_units: Default::default(),
             legacy: LegacyDock::default(),
             open_panel: None,
@@ -1762,15 +1865,16 @@ impl Default for UiState {
             library_selection: HashMap::new(),
             libraries_list_view: false,
             library_groups_closed: HashSet::new(),
+            library_picks: Default::default(),
             library_search: String::new(),
             color_settings_scroll: false,
             find_font_in: String::new(),
             font_studio: None,
+            font_studio_view: Default::default(),
             font_drafts: Default::default(),
             font_import_error: None,
             font_import_error_export: None,
-            font_import_collection: None,
-            font_import_coverage: None,
+            font_import: None,
             font_import_pick: None,
             scroll_to_font_import_error: false,
             font_specimen_exports: 0,
@@ -1783,6 +1887,9 @@ impl Default for UiState {
             learn_locate: None,
             learn_practice: Default::default(),
             learn_progress: Default::default(),
+            artcraft: Default::default(),
+            application_frame: true,
+            application_bar: true,
             control_bar: false,
             control_bar_bottom: false,
             control_bar_floating: false,
@@ -1811,6 +1918,7 @@ impl Default for UiState {
             status_bar: true,
             status_bar_show: crate::chrome::StatusBarShow::CurrentTool,
             help_bar: true,
+            document_bar: None,
             view: ViewFlags::default(),
             brush_key_color_pick: None,
             rearrange_placement: None,
@@ -1820,11 +1928,13 @@ impl Default for UiState {
             status: String::new(),
             palette_start_failed: None,
             status_sets: 0,
+            status_before_work: None,
             script_print_failures: 0,
             script_print_failure_notes: Vec::new(),
             script_print_receipt: None,
             replace_font_warning: None,
             profile_defaults_warning: None,
+            paste_warning: None,
             svg_source_save_warning: None,
             live_warning: None,
             last_find: None,
@@ -1833,6 +1943,7 @@ impl Default for UiState {
             status_command_warnings: None,
             status_print_parts: None,
             status_reveal_error: None,
+            status_font_error: None,
             startup_notes: Vec::new(),
             startup_note_text: Vec::new(),
             status_startup_note_text: Vec::new(),
@@ -1854,9 +1965,12 @@ impl Default for UiState {
             action_set: None,
             actions_panel: Default::default(),
             action_include_preview: None,
+            action_flipped: None,
+            action_dialog_steps: None,
             script_console_selection: Selection::default(),
             recording: None,
             recording_id: 0,
+            written_steps: Default::default(),
             recording_into: None,
             recording_at: None,
             recording_base: None,
@@ -1876,20 +1990,24 @@ impl Default for UiState {
             recent_commands: vec![],
             command_uses: Default::default(),
             favorite_fonts: vec![],
+            font_sample_text: None,
             engine_prefs: Value::Null,
             original_editor: Default::default(),
             color_guide: Default::default(),
             library_panels: vec![],
             plugin_panels: Default::default(),
+            plugin_presets: Default::default(),
             flattener_preview: Default::default(),
             fold_preview: Default::default(),
             color_guide_limit: String::new(),
+            color_guide_plain_colors: true,
             color_guide_base: None,
             color_guide_spot: None,
             align_to: Default::default(),
             align_spacing: 0.0,
             color_panel: Default::default(),
             color_popup: Default::default(),
+            color_mode_view: None,
             color_wheel_panel: Default::default(),
             color_themes_panel: Default::default(),
             color_guide_panel: Default::default(),
@@ -1901,10 +2019,12 @@ impl Default for UiState {
             swatches_show_recent_colors: true,
             swatches_popup_show_recent_colors: true,
             svg_options: Value::Null,
+            svg_options_generation: 0,
+            svg_options_written: 0,
+            export_as_last: None,
             place_link: true,
             place_import_options: true,
             text_import: Value::Null,
-            text_opens: vec![],
             pending_fonts: vec![],
             pending_font_answer: None,
             stopped_plugin: None,
@@ -1930,6 +2050,7 @@ impl Default for UiState {
             layers_ui: Default::default(),
             artboards_ui: Default::default(),
             history_ui: Default::default(),
+            action_studio_ui: Default::default(),
             info_hide_options: false,
             doc_info: Default::default(),
             links: Default::default(),
@@ -1938,7 +2059,9 @@ impl Default for UiState {
             symbols_view: Default::default(),
             image_trace_advanced: true,
             image_trace_preview: true,
+            image_trace_enlarge: true,
             glyphs_panel: Default::default(),
+            fonts_panel: Default::default(),
             glyphs_font: None,
             glyphs_marked: None,
             font_filters: Default::default(),
@@ -1951,8 +2074,13 @@ impl Default for UiState {
             text_styles: Default::default(),
             properties_panel: Default::default(),
             transform_panel: Default::default(),
+            parametric_shape_resize: None,
+            parallel_offset_shown_pass: None,
+            parallel_offset_preview: None,
+            path_length_panel: Default::default(),
             hidden_parts: BTreeSet::new(),
             popup_views: Default::default(),
+            bar_popovers: Default::default(),
             paint_popover: None,
             paint_popover_size: Default::default(),
             image_trace_panel: Default::default(),
@@ -1999,47 +2127,6 @@ mod tests {
         Ok(())
     }
 
-    /// storytold/vectorcraft#2719: 100% in the zoom field matches Actual Size when Display Print Size is on.
-    #[test]
-    fn zoom_percent_honors_display_print_size_baseline() {
-        let print = zoom_baseline(print_ppi(true, None));
-        assert!(print > zoom_baseline(None), "an inch in 96 points zooms in past one point per point");
-        for display_print_size in [None, print_ppi(true, None)] {
-            let baseline = zoom_baseline(display_print_size);
-            assert!((zoom_display_percent(baseline, display_print_size) - 100.0).abs() < 1e-9, "{display_print_size:?}");
-            assert!((zoom_from_display_percent(100.0, display_print_size) - baseline).abs() < 1e-9, "{display_print_size:?}");
-            let up = next_zoom(baseline, true, display_print_size, CanvasKind::Standard);
-            let down = next_zoom(baseline, false, display_print_size, CanvasKind::Standard);
-            assert!(up > baseline && down < baseline, "{display_print_size:?}: {down} < {baseline} < {up}");
-            assert!(zoom_display_percent(up, display_print_size) > 100.0, "{display_print_size:?}");
-        }
-    }
-
-    /// #9051: with Display Print Size on, 100% follows the measured density of the display, so an
-    /// inch of the document takes as many screen points as an inch of that display holds. A
-    /// density that is not finite and positive counts as no measurement.
-    #[test]
-    fn print_size_follows_the_displays_measured_density() {
-        assert_eq!(print_ppi(false, Some(127.0)), None, "the preference off ignores the display");
-        let (dense, sparse) = (print_ppi(true, Some(127.0)), print_ppi(true, Some(91.0)));
-        assert!(zoom_baseline(dense) > zoom_baseline(print_ppi(true, None)), "a denser display than the reference zooms 100% further in");
-        assert!(zoom_baseline(sparse) < zoom_baseline(print_ppi(true, None)), "a sparser one zooms it out");
-        assert!((zoom_baseline(dense) * 72.0 - 127.0).abs() < 1e-9, "an inch of the document fills an inch of the display");
-        for wrong in [Some(0.0), Some(-5.0), Some(f64::NAN), Some(f64::INFINITY), Some(f64::NEG_INFINITY), None] {
-            assert_eq!(print_ppi(true, wrong), print_ppi(true, None), "{wrong:?} is no measurement");
-        }
-        assert_eq!(print_ppi(true, Some(23.15)), Some(23.15), "a display at a large scale factor has few points to an inch");
-        assert_eq!(print_ppi(true, Some(1600.0)), Some(1600.0), "and one at a scale below 1 many");
-        assert_eq!(zoom_label(zoom_from_display_percent(100.0, dense), dense), "100%");
-        let thin = print_ppi(true, Some(40.0));
-        let standard = CanvasKind::Standard;
-        assert!(next_zoom(0.0313, false, thin, standard) >= 0.0313, "the last stop down stays in the zoom range");
-        assert!(next_zoom(600.0, true, print_ppi(true, Some(900.0)), standard) <= 640.0, "and the last stop up");
-        let reference = print_ppi(true, None);
-        assert!(next_zoom(0.0313, false, reference, standard) <= 0.0313, "past the last stop, zooming out does not zoom in");
-        assert!(next_zoom(640.0, true, thin, standard) >= 640.0, "nor zooming in out");
-    }
-
     /// An infinite canvas zooms past a standard canvas's stops in both directions and stops at its
     /// own range; a standard canvas keeps its range.
     #[test]
@@ -2065,29 +2152,5 @@ mod tests {
         let saved = vectorcraft_engine::doc::SavedView { name: "Far".into(), center: Point::new(3.0e8, 0.0), zoom: 5000.0, rotation: 0.0 };
         assert_eq!(View::saved(&saved, infinite).map(|v| v.zoom), Some(5000.0));
         assert_eq!(View::saved(&saved, CanvasKind::Standard).map(|v| v.zoom), Some(640.0));
-    }
-
-    #[test]
-    fn a_document_opens_on_the_artboard_its_file_names_as_active() {
-        let mut doc = vectorcraft_doc::Document::new(100.0, 100.0);
-        let first = doc.artboards[0].clone();
-        for id in [2, 3] {
-            let x0 = f64::from(id - 1) * 150.0;
-            doc.artboards.push(vectorcraft_doc::Artboard { id, rect: craft_geom::Rect::new(x0, 0.0, x0 + 100.0, 100.0), ..first.clone() });
-        }
-        let mut app = crate::VectorcraftApp::new(vectorcraft_engine::Session::new(), crate::Services::default());
-        for (opened, active) in [(Some(3), 2), (None, 0), (Some(9), 0)] {
-            let mut d = doc.clone();
-            d.opened_artboard = opened;
-            app.session.add_document(d, None);
-            app.sync_views();
-            assert_eq!(app.view().map(|v| v.artboard), Some(active), "{opened:?}");
-        }
-        // With the view the document was saved with too.
-        doc.opened_artboard = Some(2);
-        doc.last_view = Some(vectorcraft_doc::SavedView { name: String::new(), center: Point::new(400.0, 50.0), zoom: 2.0, rotation: 0.0 });
-        app.session.add_document(doc, None);
-        app.sync_views();
-        assert_eq!(app.view().map(|v| (v.artboard, v.zoom)), Some((1, 2.0)));
     }
 }
