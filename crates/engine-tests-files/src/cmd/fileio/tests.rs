@@ -628,7 +628,7 @@ fn open_filters_list_vectorcraft_first_and_the_others_by_name() {
         // Formats added to `FORMATS` late are sorted in among the early ones, and case is ignored.
         let at = |label: &str| labels.iter().position(|l| *l == label).unwrap_or_else(|| panic!("no {label} filter: {labels:?}"));
         assert!(at("Affinity") < at("BMP") && at("PCX") < at("PDF") && at("Pixar") < at("PNG") && at("WebP") < at("WMF"), "{labels:?}");
-        assert!(at("VectorCraft Template") > at("TIFF"), "only the native format is moved to the front: {labels:?}");
+        assert!(at("Atelier Quill Template") > at("TIFF"), "only the native format is moved to the front: {labels:?}");
     }
     let open: Vec<_> = open_filters_with([materials]).map(|f| f.0).collect();
     let at = |label: &str| open.iter().position(|l| *l == label);
@@ -648,7 +648,7 @@ fn library_open_filters_list_library_formats_first() {
     assert_eq!(filters[0], ("Swatch libraries", crate::cmd::swatchlib::LIBRARY_EXTS));
     assert!(filters[0].1.contains(&"ase"));
     assert_eq!(filters[1], ("All readable files", open_exts()));
-    assert_eq!(filters[2].0, "VectorCraft");
+    assert_eq!(filters[2].0, "Atelier Quill");
     let styles: &'static [&'static str] = std::slice::from_ref(&vectorcraft_doc::style_libs::STYLES_EXT);
     for (label, exts) in [("Swatch libraries", crate::cmd::swatchlib::LIBRARY_EXTS), ("Graphic Style Libraries", styles)] {
         let filters: Vec<_> = library_open_filters(label, exts).collect();
