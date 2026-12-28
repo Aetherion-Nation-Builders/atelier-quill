@@ -105,15 +105,18 @@ pub(crate) fn read(bytes: &[u8], path: Option<&str>) -> Result<DcsArt> {
     let blob = ImageBlob::separated_tiff_clipped(&p.separated, p.ppi, &files, clip.as_ref())
         .ok_or_else(|| EngineError::Other("the plates can't be kept".into()))?;
     let clip = clip.map(|path| (path, craft_geom::FillRule::NonZero));
-    let img = RasterImage { key: blob.content_key(), blob, width: p.separated.width, height: p.separated.height, ppi: p.ppi, clip, note: None };
+    let (width, height) = (p.separated.width, p.separated.height);
+    let img = RasterImage { key: blob.content_key(), blob, width, height, ppi: p.ppi, clip, note: None, icc_left_out: false, embedded_profile: None };
     let spots = p.separated.spots().map(|s| (s.name.clone(), s.cmyk)).collect();
     Ok(DcsArt { img, xf: p.xf, page: p.page, clip: p.clip, spots, warnings: p.warnings })
 }
 
 /// A linked file's image, as the Links commands read it again: a DCS file's plates
-/// ([`read`]), else the image file ([`fileio::raster_image`]).
-pub(crate) fn raster(bytes: &[u8], path: Option<&str>) -> Result<RasterImage> {
-    if is_dcs(bytes) { read(bytes, path).map(|a| a.img) } else { fileio::raster_image(bytes) }
+/// ([`read`]), else the image file ([`fileio::raster_image`]). An image that keeps its file's bytes
+/// holds the buffer of a file the caller shares.
+pub(crate) fn raster<'a>(file: impl Into<fileio::FileBytes<'a>>, path: Option<&str>) -> Result<RasterImage> {
+    let file = file.into();
+    if is_dcs(file.bytes()) { read(file.bytes(), path).map(|a| a.img) } else { file.raster_image() }
 }
 
 /// The path of the plate file a DCS file at `main` names `name`: the file of that name (its last
@@ -156,10 +159,14 @@ fn plate_file(main: Option<&str>, name: &str, files: &mut Vec<PlateFile>) -> std
     }
 }
 
-#[derive(PartialEq, Eq)]
+/// The result of checking external plate files.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlateComparison {
+    /// The file stamps and any hashes checked matched.
     Unchanged,
+    /// A plate path was invalid, a file stamp was missing, or a checked value differed.
     Changed,
+    /// A hash could not be read, and no change was found.
     CouldNotRead,
 }
 

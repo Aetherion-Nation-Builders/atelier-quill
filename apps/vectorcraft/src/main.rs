@@ -32,12 +32,15 @@ mod automation_args;
 #[cfg(test)]
 mod build_channel;
 mod build_flavor;
+#[cfg(target_os = "linux")]
+mod caps_lock;
 mod clipboard;
 #[cfg(feature = "wgpu")]
 mod compositor_gpu;
 mod crash_notice;
 mod cursor_theme;
 mod display_profile;
+mod enlarger;
 #[cfg(feature = "wgpu")]
 mod gpu;
 mod hang_watch;
@@ -45,10 +48,16 @@ mod launch_profile;
 #[cfg(target_os = "linux")]
 mod linux_stylus;
 mod logging;
+#[cfg(target_os = "macos")]
+mod mac_apple_events;
 #[cfg(all(target_os = "macos", feature = "wgpu"))]
 mod mac_color_space;
 #[cfg(target_os = "macos")]
+mod mac_drag;
+#[cfg(target_os = "macos")]
 mod mac_fonts;
+#[cfg(all(target_os = "macos", feature = "wgpu"))]
+mod mac_frame;
 mod mac_tablet;
 #[cfg(target_os = "macos")]
 mod mac_window;
@@ -80,6 +89,7 @@ mod windows_display_size;
 mod windows_explorer_icons;
 mod windows_stylus;
 mod windows_symbol_chars;
+mod windows_tablet;
 mod windows_wintab;
 mod xwayland;
 
@@ -92,6 +102,7 @@ use craft::host::target::{Backend, ShellInfo};
 use craft::host::{AppInfo, Wake};
 use craft::settings::SharedSettings;
 use craft::ui::InstallSpec;
+use craft::ui::runtime::env::SystemReader;
 use craft::ui::shell::embed;
 use craft::window::Prefix;
 use craft::window::policy::decide_for;
@@ -227,6 +238,19 @@ fn set_taskbar_icon(w: &winit::window::Window) {
     }
 }
 
+/// Tells that the app started again on the OpenGL renderer `gl`, and names it for Help › About.
+#[cfg(all(target_os = "macos", feature = "wgpu"))]
+fn tell_opengl_start(app: &mut VectorcraftApp, gl: &eframe::glow::Context) {
+    use eframe::glow::HasContext as _;
+    let version = gl.version();
+    let summary = format!("OpenGL {}.{} ({})", version.major, version.minor, version.vendor_info.trim());
+    log::info!("rendering with {summary}");
+    app.status(format!(
+        "Metal found no graphics processor that could show the window, so Atelier Quill started again with {summary}. Showing it through Metal needs a graphics processor that supports Metal"
+    ));
+    app.graphics_adapter = Some(summary);
+}
+
 /// "name (backend, kind)" of the adapter the window renders with, for Help › About and bug reports.
 #[cfg(feature = "wgpu")]
 fn adapter_summary(info: &eframe::wgpu::AdapterInfo) -> String {
@@ -279,6 +303,9 @@ fn nightly_root() -> Option<&'static std::path::Path> {
 
 struct App {
     app: VectorcraftApp,
+    /// The window's egui context, for the exit hook, which eframe gives none
+    /// ([`prefs::save_at_exit`]).
+    ctx: egui::Context,
     /// The crash log entries the launch notice is about, with the log folder, until the status bar
     /// has drawn the notice; then they are marked reported (`crash_notice::mark_reported`).
     pending_crash_notice: Option<(std::path::PathBuf, crash_notice::Previous)>,
@@ -325,10 +352,16 @@ struct App {
     /// The pen of a native Wayland main window, whose moves and presses the input hook adds to the
     /// frame ([`tablet::WaylandPen`]); `None` for any other window.
     wayland_pen: Option<tablet::WaylandPen>,
+    /// Keeps the canvas told of Caps Lock on native Wayland while the app runs ([`caps_lock::watch`]).
+    #[cfg(target_os = "linux")]
+    _caps_lock: Option<craft::window::CapsLockWatch>,
     /// wgpu draws the window on Metal layers, which [`mac_color_space::tag`] tags; the OpenGL
     /// renderer of a start with no Metal adapter has none (#11042).
     #[cfg(all(target_os = "macos", feature = "wgpu"))]
     metal_layers: bool,
+    /// The main window over the desktop while Window › Application Frame is off.
+    #[cfg(all(target_os = "macos", feature = "wgpu"))]
+    mac_frame: mac_frame::MacFrame,
 }
 
 /// `vectorcraft --help`. Headless work (convert, run, MCP) is `vectorcraft-cli`'s.
@@ -572,12 +605,15 @@ fn desktop_shell_info(detected: Backend, forced_to_x11: bool) -> ShellInfo {
 /// The UI runtime's install spec for the main window: the app's id, and every `http`, `https` or `mailto` link the
 /// app asks to open (Help menu, About, credits, the updater, an object's URL) handed to `open_link`, which is
 /// [`host_services::open_link`] in the app.
+///
+/// The interface follows `system` for reduced motion, the text caret's blink and, with Contrast: System, contrast.
 fn main_window_spec(
     shell_info: ShellInfo,
     windows: Arc<dyn craft::window::system::WindowSystem>,
+    system: SystemReader,
     open_link: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static,
 ) -> InstallSpec {
-    InstallSpec::new(shell_info, windows).app_id(vectorcraft_ui_egui::os_window::app_id()).open_links(open_link)
+    InstallSpec::new(shell_info, windows).system(system).app_id(vectorcraft_ui_egui::os_window::app_id()).open_links(open_link)
 }
 
 /// The nightly channel this build is, as a string for the log.
@@ -764,6 +800,7 @@ fn main() -> std::process::ExitCode {
     let Some(arguments) = prepare_launch() else { return std::process::ExitCode::SUCCESS };
     // DWG drawings open through that copy, so a damaged file can't end this process.
     vectorcraft_engine::dwg::use_own_worker();
+    vectorcraft_render::follow_installed_memory();
     let nightly = launch_profile::current().is_nightly();
     #[cfg(windows)]
     finish_pending_update(nightly);
@@ -798,9 +835,7 @@ fn main() -> std::process::ExitCode {
     // the log file is attached: a launch that hands its files over leaves the running app's log be.
     #[cfg(not(target_os = "macos"))]
     // A launch that sets the presentation runs as its own app: a running app keeps its own surface.
-    // The running app is handed paths only, so a launch that hands its files over reports the ones
-    // that are not valid Unicode on standard error (`read_command_line`) and not in a window.
-    match single_instance::start(control_port.is_some(), new_instance || presentation.is_set(), safe_mode_flag, &command_line_files) {
+    match single_instance::start(control_port.is_some(), new_instance || presentation.is_set(), safe_mode_flag, &command_line_files, &not_unicode) {
         single_instance::Start::Forwarded => return std::process::ExitCode::SUCCESS,
         single_instance::Start::Running(primary) => single_instance::hold(primary),
     }
@@ -818,10 +853,18 @@ fn main() -> std::process::ExitCode {
     mac_fonts::install();
     // VectorCraft's own Fonts folder, which text.addFontFiles copies fonts into.
     prefs_dir::install_fonts();
+    prefs_dir::install_saved_font_list("app");
     // Language packs: installs and index fetches run on their own threads, so the window keeps
     // working while a pack downloads.
     prefs_dir::use_language_packs();
     vectorcraft_engine::packs::run_in_background(true);
+    // Missing Fonts offers downloads into the font store the Craft apps share.
+    vectorcraft_ui_egui::font_downloads::use_font_store();
+    // The font menu lists the collections, tags and favorites of the user's font library. A run without preferences
+    // reads none, so it shows the same menu on every computer.
+    if prefs_enabled() {
+        vectorcraft_ui_egui::font_library::use_font_library();
+    }
     // The log file lives in the settings directory, next to the preferences; opened after the
     // arguments, so `--version` leaves no file behind. Records logged until now are written to it
     // first. Runs without preferences (agents' test runs) log to standard error only, so they
@@ -1035,6 +1078,9 @@ fn main() -> std::process::ExitCode {
     // Files opened from Finder and the Dock arrive as events, not arguments.
     #[cfg(target_os = "macos")]
     open_documents::install();
+    // So do the commands of AppleScript.
+    #[cfg(target_os = "macos")]
+    mac_apple_events::install();
     // Those an earlier start was asked to open before it started this one on another renderer.
     #[cfg(all(target_os = "macos", feature = "wgpu"))]
     let handoff_error = queue_open_handoff();
@@ -1071,9 +1117,20 @@ fn main() -> std::process::ExitCode {
                 if let Some(window) = &winit_window {
                     restore_main_window(window, &windows.monitors(), &placement, settings.lock().get().ui.legacy_window, wayland);
                 }
-                let spec = main_window_spec(shell_info, windows, host_services::open_link).placement(Arc::new(Mutex::new(placement))).frame(decision);
+                // Installing the runtime waits up to a second for the reader's first answer, so the first frame has it.
+                let system = {
+                    let ctx = ctx.clone();
+                    SystemReader::start(move || ctx.request_repaint())
+                };
+                let spec = main_window_spec(shell_info, windows, system, host_services::open_link)
+                    .placement(Arc::new(Mutex::new(placement)))
+                    .frame(decision);
                 let mut services = services(winit_window.clone());
                 let (pen, wayland_reader) = start_pen(&winit_window);
+                #[cfg(all(windows, not(target_vendor = "win7")))]
+                windows_tablet::start(&winit_window, ctx);
+                #[cfg(target_os = "linux")]
+                let caps_lock = caps_lock::watch(winit_window.as_ref());
                 let spec = vectorcraft_ui_egui::stylus::share_pen(spec, &mut services, pen);
                 let folders = settings.lock().get().ui.last_folders.clone();
                 let wake = {
@@ -1116,10 +1173,17 @@ fn main() -> std::process::ExitCode {
                 prefs_dir::attach_new_doc_profiles(&mut session);
                 prefs_dir::attach_proof_setups(&mut session);
                 prefs_dir::attach_script_data(&mut session);
+                // Create Font installs fonts into the font store the Craft apps share.
+                prefs_dir::attach_own_fonts(&mut session);
                 let mut app = VectorcraftApp::new(session, services);
                 load_prefs(&mut app, &settings);
                 app.titlebar_from_env = titlebar_from_env;
                 app.desktop_keeps_frame = desktop_keeps_frame;
+                // The OpenGL renderer's window has no transparent background.
+                #[cfg(all(target_os = "macos", feature = "wgpu"))]
+                if cc.wgpu_render_state.is_some() {
+                    app.support_frame_off();
+                }
                 let fonts = vectorcraft_ui_egui::configure_ui_fonts(ctx, app.ui_language(), None);
                 #[cfg(windows)]
                 ctx.add_plugin(host_services::WindowsClipboardRouting::default());
@@ -1210,21 +1274,15 @@ fn main() -> std::process::ExitCode {
                         });
                     }
                     app.graphics_adapter = Some(summary);
+                    app.services.invert_triangles = vectorcraft_overlay_gpu::invert_triangles(rs).map(|invert| Arc::new(invert) as _);
                     app::watch_device_loss(rs, graphics_loss.clone(), cc.egui_ctx.clone());
                 }
                 // Metal listed no adapter that could show the window, so the app started again on
                 // the OpenGL renderer (#11042).
                 #[cfg(all(target_os = "macos", feature = "wgpu"))]
                 if let Some(gl) = &cc.gl {
-                    use eframe::glow::HasContext as _;
-                    let version = gl.version();
-                    let summary = format!("OpenGL {}.{} ({})", version.major, version.minor, version.vendor_info.trim());
-                    log::info!("rendering with {summary}");
                     created.created(&cc.egui_ctx);
-                    app.status(format!(
-                        "Metal found no graphics processor that could show the window, so Atelier Quill started again with {summary}. Showing it through Metal needs a graphics processor that supports Metal"
-                    ));
-                    app.graphics_adapter = Some(summary);
+                    tell_opengl_start(&mut app, gl);
                 }
                 // The hang report and Help › Copy Troubleshooting Info (`hang_watch`).
                 // The surface settings the options asked for; the driver resolves the present mode.
@@ -1320,9 +1378,15 @@ fn main() -> std::process::ExitCode {
                 {
                     app = app.with_agents(agents);
                 }
+                // The person's sign-in is the stable app's: a nightly and a run without preferences leave it alone.
+                if !nightly && prefs_enabled() {
+                    app.services.artcraft = host_services::artcraft();
+                    app.services.enlarger = enlarger::enlarger();
+                }
                 #[cfg(target_os = "macos")]
                 {
                     open_documents::set_ui(&cc.egui_ctx);
+                    app = app.with_apple_events(mac_apple_events::requests(&cc.egui_ctx));
                     // The macOS menu bar, installed now so winit's default menu doesn't stay up.
                     if !in_window_menus {
                         app.services.native_menu = vectorcraft_ui_egui::menus::native::install(&cc.egui_ctx, &mut app);
@@ -1352,6 +1416,7 @@ fn main() -> std::process::ExitCode {
                 let window_frame = window_frame::service(cc, custom_titlebar);
                 Ok(Box::new(App {
                     app,
+                    ctx: cc.egui_ctx.clone(),
                     pending_crash_notice,
                     settings,
                     unsaved,
@@ -1373,8 +1438,12 @@ fn main() -> std::process::ExitCode {
                     min_frame,
                     last_frame_began: None,
                     wayland_pen,
+                    #[cfg(target_os = "linux")]
+                    _caps_lock: caps_lock,
                     #[cfg(all(target_os = "macos", feature = "wgpu"))]
                     metal_layers: cc.wgpu_render_state.is_some(),
+                    #[cfg(all(target_os = "macos", feature = "wgpu"))]
+                    mac_frame: Default::default(),
                 }))
             }),
         )

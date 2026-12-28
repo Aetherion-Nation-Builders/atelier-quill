@@ -1,6 +1,7 @@
 use craft::behavior::{CanvasView, ZoomScheme};
 use craft::ui::canvas::{NavigationOptions, ViewCommands, ViewRequest, WheelScheme};
 use serde_json::Value;
+use vectorcraft_doc::hit::drawn_object;
 use vectorcraft_engine::Prefs;
 use vectorcraft_engine::doc::CanvasKind;
 
@@ -71,9 +72,10 @@ impl VectorcraftApp {
             view.artboard = view.artboard.min(doc.doc.artboards.len().saturating_sub(1));
             view.shown_ppi.get_or_insert(main);
         }
-        let uids: Vec<u64> = docs.iter().map(|d| d.uid).collect();
+        let changed_uids = documents_changed.then(|| docs.iter().map(|d| d.uid).collect::<Vec<_>>());
+        let uids = changed_uids.as_deref().unwrap_or(&self.view_uids);
         if documents_changed {
-            self.ui.image_trace_panel.retain_open_drawings(&uids);
+            self.ui.image_trace_panel.retain_open_drawings(uids);
             self.ui.svg_source_editor.retain_documents(docs);
         }
         // Each source holds a box for every object of its drawing.
@@ -83,10 +85,12 @@ impl VectorcraftApp {
             for closed in self.view_uids.iter().filter(|u| !uids.contains(u)) {
                 panels::layers::forget(ctx, *closed);
             }
-            panels::layers::retain_open(ctx, &uids);
+            panels::layers::retain_open(ctx, uids);
             panels::history::retain_bookmark_thumbnails(ctx, docs);
         }
-        self.view_uids = uids;
+        if let Some(uids) = changed_uids {
+            self.view_uids = uids;
+        }
         crate::doc_windows::retain_views(self);
         crate::doc_windows::opened(self);
         // Undo can remove the Artboard tool's active or additionally selected boards. Repair only
@@ -277,7 +281,7 @@ impl VectorcraftApp {
             v.shown_ppi.get_or_insert(now);
             return;
         };
-        let fitted = v.fit_zoom == Some(v.zoom);
+        let fitted = v.fit_zoom.is_some_and(|zoom| v.has_zoom(zoom));
         let before = match v.shown_ppi {
             _ if fitted && v.fit_unread => None,
             Some(crate::ScreenPpi::Read(before)) => Some(before),
@@ -410,11 +414,18 @@ impl VectorcraftApp {
         }
     }
 
+    /// [`Self::view_info`] with the zoom and the screen of `view`, the canvas's view in a pass whose zoom or pan the
+    /// active view does not have yet.
+    pub(crate) fn view_info_on(&self, view: &CanvasView) -> ViewInfo {
+        ViewInfo { zoom: view.zoom, screen: Some(self.screen_frame_of(view)), ..self.view_info() }
+    }
+
     pub fn view_info(&self) -> ViewInfo {
         ViewInfo {
             // The tools measure their tolerances and widgets in the interface's points.
             zoom: self.view().map_or(1.0, |v| v.zoom / f64::from(self.ui_scaling())),
             outline: self.outline_view(),
+            show_artboards: self.ui.view.artboards,
             smart_guides: self.ui.view.smart_guides,
             guides: self.ui.view.guides_shown(),
             hide_templates: !self.ui.view.templates,
@@ -466,25 +477,47 @@ impl VectorcraftApp {
 }
 
 impl VectorcraftApp {
-    /// The selection's bounding box, rotated with rotated objects ([`Session::transform_box`]); with
+    /// The selection's bounding box, rotated with rotated objects unless Keep Bounding Box Square to
+    /// the Page is on, around what the canvas shows ([`Session::shown_box`]); with
     /// anchors selected with Direct Selection, the box around them and any whole objects, square to the page, which
     /// `object.setBounds` then edits (#1824). The canvas and the Rotate field read it every
     /// frame: it is measured once per revision.
     pub fn selection_box(&mut self) -> Option<vectorcraft_doc::OrientedBox> {
         let st = self.session.active()?;
         let measure = self.session.bounds_measure();
-        let key = (st.uid, st.revision, measure, measure.preview.then(vectorcraft_render::effects::stroke::trim_key));
+        let measured_for = (st.uid, st.revision, measure, measure.preview.then(vectorcraft_render::effects::stroke::trim_key));
+        let key = (measured_for, self.session.prefs.bounding_box_stays_square);
         if let Some((k, b)) = self.canvas.selection_box
             && k == key
         {
             return b;
         }
-        let b = match vectorcraft_effects::preview::anchor_bounds_with(&st.selection, &st.doc, measure) {
+        let b = match vectorcraft_effects::preview::drawn_anchor_bounds_with(&st.selection, &st.doc, measure) {
             Some(r) => Some(vectorcraft_doc::OrientedBox::aligned(r)),
-            None => self.session.transform_box(&st.selection.objects),
+            None => self.session.shown_box(&st.selection.objects),
         };
         self.canvas.selection_box = Some((key, b));
         b
+    }
+
+    /// The angle the selected objects keep after a rotation, which the Rotate fields show and set: that
+    /// of [`Self::selection_box`], also while Keep Bounding Box Square to the Page draws the box square
+    /// to the page.
+    pub(crate) fn selection_angle(&mut self) -> f64 {
+        if !self.session.prefs.bounding_box_stays_square {
+            return self.selection_box().map_or(0.0, |b| b.angle);
+        }
+        let Some(st) = self.session.active() else { return 0.0 };
+        let key = (st.uid, st.revision);
+        if let Some((k, angle)) = self.canvas.selection_angle
+            && k == key
+        {
+            return angle;
+        }
+        let shown = vectorcraft_doc::hit::drawn_document(&st.doc, st.selection.objects.iter().copied());
+        let angle = st.selection.box_angle(&shown);
+        self.canvas.selection_angle = Some((key, angle));
+        angle
     }
 
     /// The selection's page-aligned box for X, Y, W and H and the Info panel. Its reference
@@ -508,18 +541,26 @@ impl VectorcraftApp {
         measured
     }
 
-    /// The selection's visual bounds (strokes included, effects left out), square to the page:
-    /// measured once per revision, as the canvas reads it every frame (a traced photo selects a
-    /// group of hundreds of thousands of paths).
+    /// The selection's visual bounds (strokes included, effects left out) where the canvas shows it,
+    /// square to the page: measured once per revision, as the canvas reads it every frame (a traced
+    /// photo selects a group of hundreds of thousands of paths).
     pub fn selection_bounds(&mut self) -> Option<craft_geom::Rect> {
-        let st = self.session.active()?;
+        self.selection_bounds_of(self.session.active_index()?)
+    }
+
+    /// [`Self::selection_bounds`] for the document at `index`. The canvas keeps the last one measured; a pane of a
+    /// document that is not current brings its own ([`crate::canvas::marks::PaneMemos`]).
+    pub(crate) fn selection_bounds_of(&mut self, index: usize) -> Option<craft_geom::Rect> {
+        let st = self.session.documents().get(index)?;
         let key = (st.uid, st.revision);
         if let Some((k, b)) = self.canvas.selection_bounds
             && k == key
         {
             return b;
         }
-        let b = st.doc.bounds_of(&st.selection.objects, true);
+        let symbols = st.doc.symbol_boxes();
+        let shown = st.selection.objects.iter().filter_map(|id| drawn_object(&st.doc, *id));
+        let b = shown.fold(None, |acc, n| craft_geom::union_opt(acc, n.visual_bounds_with(&symbols)));
         self.canvas.selection_bounds = Some((key, b));
         b
     }

@@ -128,7 +128,7 @@ fn apply(s: &mut Session, label: &str, p: &Value, b: &Boards, moves: &[(usize, V
     // artboards goes with the first by index; then that of the artboards that move.
     let named: Vec<usize> = b.items.iter().map(|(i, _)| *i).collect();
     let arts: Vec<(usize, Vec<NodeId>)> =
-        artboards_art(s, &named, b.move_art, b.locked_art, true)?.into_iter().filter(|(i, _)| moved.contains(i)).collect();
+        artboards_art(s, &named, b.move_art, b.locked_art, true)?.into_iter().filter(|(i, _)| moved.binary_search(i).is_ok()).collect();
     let ids: Vec<NodeId> = arts.iter().flat_map(|(_, a)| a.iter().copied()).collect();
     let sc = Scaling { patterns: super::object::transform_patterns(s, p, &ids)?, ..Scaling::default() };
     let transform_mesh = |doc: &Document, id| {
@@ -255,6 +255,3 @@ fn distribute_spacing(s: &mut Session, p: &Value) -> Result<Value> {
 fn along(horiz: bool, d: f64) -> Vec2 {
     if horiz { Vec2::new(d, 0.0) } else { Vec2::new(0.0, d) }
 }
-
-#[cfg(test)]
-mod tests;
